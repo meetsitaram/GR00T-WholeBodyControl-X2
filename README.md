@@ -21,6 +21,15 @@
 
 </div>
 
+> [!WARNING]
+> **This is the `no-mc` branch: the gamepad start does not use AgiBot's motion
+> controller (MC) to stand the robot up, and never brings it back.**
+> SONIC tells MC to stop and takes the robot **limp**. When someone holds it upright
+> and still for 2 s, SONIC stands it up. When SONIC ends, for any reason, the robot
+> goes **limp again and falls if nobody holds it**. Always have a gantry or a person
+> holding the robot at start and stop. Details: [`docs/x2/NO_MC.md`](docs/x2/NO_MC.md).
+> For the MC handover, use `main`.
+
 ## AgiBot X2 Ultra support
 
 This fork adds the **AgiBot X2 Ultra** (31 DOF, OmniHand) as a second

@@ -301,6 +301,7 @@ _keep_alive() {
 trap _keep_alive EXIT
 echo "[ritual-launch] pid=$$ model=${MODEL}"
 echo "[ritual-launch] tuning=${TUNING}"
+echo "[ritual-launch] arm_bypass=${X2_RITUAL_ARM_BYPASS:-off}"
 echo "[ritual-launch] head_bypass=${HEAD_BYPASS} head_dev=${HEAD_DEV}"
 echo "[ritual-launch] log_dir=${LOG_DIR}"
 echo "[ritual-launch] starting at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -311,6 +312,7 @@ cd "${PREFIX}/gear_sonic_deploy" && \
         --vla-zmq-host "${VLA_HOST}" --vla-zmq-port "${VLA_PORT}" --vla-zmq-topic pose \
         --vla-debug-port 5557 --vla-debug-topic x2_debug \
         --wrist-bypass ik \
+        ${X2_RITUAL_ARM_BYPASS:+--arm-bypass "${X2_RITUAL_ARM_BYPASS}"} \
         --head-bypass "${HEAD_BYPASS}" \
         --model "${MODEL}" \
         --intra-op-threads "${X2_RITUAL_INTRA_OP:-3}" \
@@ -325,4 +327,5 @@ cd "${PREFIX}/gear_sonic_deploy" && \
         ${WATCHDOG_ARGS} ${WB_ARGS} \
         --tuning-config "${TUNING}" \
         --max-target-dev-head "${HEAD_DEV}" \
+        --no-mc \
         --no-confirm

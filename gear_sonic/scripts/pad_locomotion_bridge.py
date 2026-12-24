@@ -14,6 +14,9 @@ Controls (consistent with play_xbox_controller's conventions):
   triggers released = one zero-stick command (robot idles), sticks dead
   L1+R1+L2+R2      = e-stop chord (owned by play_xbox_controller; we also
                       emit a zero-cmd for good measure)
+  A+X + pump L2,R2  = e-stop: 3 pumps soft, 6 fast pumps limp; the same again
+                      after 5 s clears it
+  D-pad left + L2x2 = one-hand e-stop, straight to limp (clear with A+X)
 
 Wire: PUB-connect to the stack's planner_cmd SUB (default 127.0.0.1:5563),
 multipart [b"planner_cmd", json] -- same frames as quest3_manager_x2.py.
@@ -26,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import time
 
 import pygame
@@ -42,6 +46,52 @@ except ImportError:
     # PC2 runs this file standalone from the PC2 install prefix with
     # estop_gesture.py shipped alongside it.
     from estop_gesture import EstopGesture  # noqa: E402
+
+# Spoken notes (2026-12-24, from x2-perception): one UDP datagram per note to
+# x2_voice.py, which says it on the head speaker. Never blocks or raises;
+# nothing listening = nothing said. X2_VOICE=0 turns it off.
+_VOICE_ON = os.environ.get("X2_VOICE", "1") != "0"
+_VOICE_SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+_VOICE_SOCK.setblocking(False)
+
+
+def say(text: str, prio: int = 6) -> None:
+    if _VOICE_ON:
+        try:
+            _VOICE_SOCK.sendto(json.dumps({"text": text, "prio": prio}).encode(),
+                               ("127.0.0.1", 5695))
+        except OSError:
+            pass
+
+
+class QuickEstop:
+    """One-hand e-stop (operator 2026-12-05, from x2-perception): hold D-pad
+    LEFT, then tap L2 twice within ``window_s``, so the left hand alone can
+    stop the robot while the right one holds it. SETS the stop only; clearing
+    stays the full A+X gesture. An L2 press that starts while D-pad left is
+    held never drives (``blocks_drive``), so the taps cannot move the robot."""
+
+    def __init__(self, window_s: float = 0.6) -> None:
+        self.window_s = float(window_s)
+        self._prev_l2 = False
+        self._tap_t = -1e9
+        self.blocks_drive = False
+
+    def tick(self, dpad_left: bool, l2: bool, r2: bool, now: float) -> bool:
+        edge = l2 and not self._prev_l2
+        self._prev_l2 = l2
+        fired = False
+        if dpad_left and not r2:
+            if edge:
+                self.blocks_drive = True
+                fired = now - self._tap_t <= self.window_s
+                self._tap_t = -1e9 if fired else now
+        else:
+            self._tap_t = -1e9
+        if not l2:
+            self.blocks_drive = False
+        return fired
+
 
 # Pad mapping (Xbox-style SDL defaults; PS DualSense/DS4 map the same core
 # indices under SDL2 for sticks/shoulders; verify with --probe if unsure).
@@ -420,6 +470,10 @@ def main() -> int:
     # accident guard: a hand still hammering the triggers under A+X cannot
     # clear the stop it just placed. -1 = never latched.
     _estop_damp_sent_t = -1.0
+    quick_estop = QuickEstop()
+    _estop_remind_t = 0.0
+    ESTOP_REMIND_S = 4.0            # latched: a light tick this often
+    _four_said = False
     ESTOP_CLEAR_MIN_GAP_S = float(os.environ.get("X2_ESTOP_CLEAR_MIN_GAP_S") or 5.0)
 
     _dbg_prev_btns: set[int] = set()
@@ -440,7 +494,20 @@ def main() -> int:
         rt = js.get_axis(AXIS_RT) > 0.0
         lb, rb = bool(js.get_button(BTN_LB)), bool(js.get_button(BTN_RB))
         deadman_held = lt if args.deadman == "left" else (lt and rt)
-        live = deadman_held and not (lb and rb)   # all-four = e-stop chord: go dead
+        try:
+            _dpad_left = js.get_numhats() > 0 and js.get_hat(0)[0] < 0
+        except Exception:  # noqa: BLE001 -- some layouts have no hat
+            _dpad_left = False
+        quick_fired = quick_estop.tick(_dpad_left, lt, rt, time.monotonic())
+        # all-four = start chord: go dead; so is an L2 tap of the one-hand e-stop
+        live = deadman_held and not (lb and rb) and not quick_estop.blocks_drive
+        # The pad daemon owns the start ritual; only say that the hold was seen.
+        if lt and rt and lb and rb:
+            if not _four_said:
+                say("Start gesture. Keep holding, then press Y.")
+            _four_said = True
+        elif not (lt or rt or lb or rb):
+            _four_said = False
 
         # ---- Operator E-STOP gesture (design 2026-08-04): rapid L2/R2
         # firing while A and X are HELD, >=3 trigger cycles inside 1 s.
@@ -469,6 +536,9 @@ def main() -> int:
                   flush=True)
             send({"intent": "estop", "phase": "soft",
                   "magnitude": "default"})
+            if _estop_damp_sent_t < 0.0:    # not while repeating the gesture to clear
+                buzz(1.0, 250)
+                say("Stopping. Keep pumping to go limp.", 10)
         elif _ph == 2 and _estop_damp_sent_t >= 0.0:
             _gap = time.monotonic() - _estop_damp_sent_t
             if _gap >= ESTOP_CLEAR_MIN_GAP_S:
@@ -482,17 +552,37 @@ def main() -> int:
                       flush=True)
                 send({"intent": "estop", "phase": "clear",
                       "magnitude": "default"})
+                buzz(1.0, 150, count=2, gap_ms=150)     # cleared: two short strong
+                say("Emergency stop cleared. Hold me upright and still, and I will stand up.", 8)
             else:
                 print(f"[pad-bridge] E-STOP gesture repeated {_gap:.1f} s "
                       f"after the stop -- ignored (clear needs >= "
                       f"{ESTOP_CLEAR_MIN_GAP_S:.0f} s and a fresh chord)",
                       flush=True)
+                buzz(0.3, 80, count=3, gap_ms=120)      # too early: three light ticks
+                say("Too early. Release everything, wait five seconds, then try again.", 8)
         elif _ph == 2:
             print("[pad-bridge] !!! E-STOP ESCALATED: PURE DAMPING (repeat the "
                   "full gesture after 5 s to clear)", flush=True)
             _estop_damp_sent_t = time.monotonic()
             send({"intent": "estop", "phase": "damp",
                   "magnitude": "default"})
+            buzz(1.0, 600)                              # stopped: one long strong
+            say("Emergency stop.", 10)
+        if quick_fired and _estop_damp_sent_t < 0.0:
+            print("[pad-bridge] !!! E-STOP (D-pad left + L2 double tap): PURE "
+                  "DAMPING (A+X gesture after 5 s to clear)", flush=True)
+            _estop_damp_sent_t = _estop_remind_t = time.monotonic()
+            send({"intent": "estop", "phase": "damp",
+                  "magnitude": "default"})
+            buzz(1.0, 600)
+            say("Emergency stop.", 10)
+            _ph = 2                                     # sentinel below, as the full gesture
+        if _estop_damp_sent_t >= 0.0:
+            _now_r = time.monotonic()
+            if _now_r - max(_estop_remind_t, _estop_damp_sent_t) >= ESTOP_REMIND_S:
+                _estop_remind_t = _now_r
+                buzz(0.25, 120)                         # still latched
         if _ph:
             sentinel = os.environ.get("X2_SOFT_SHUTDOWN_SENTINEL", "")
             if sentinel:
@@ -643,10 +733,12 @@ def main() -> int:
             # sector would fire a step primitive on the way out of a crouch. Hold the bank off for a moment.
             micro_cooldown_until = max(micro_cooldown_until, now_cr + 1.5)
             micro_prev_dir = "exit"
+            say("Crouch off.")
             print("[pad-bridge] CROUCH MODE OFF (" + ("trigger released" if not both_triggers else "D-pad UP") + "); micro bank held off 1.5 s", flush=True)
         elif (not crouch_armed and both_triggers and sticks_centred and hat_y < 0 and hat_y != prev_hat_y):
             crouch_armed = True; crouch_ka_ts = 0.0
             buzz(0.6, 150, count=2)
+            say("Crouch on.")
             print("[pad-bridge] CROUCH MODE ARMED (L2+R2 + D-pad DOWN): crouched while both triggers stay held; "
                   "kplanner gates the entry (see its log)", flush=True)
         if crouch_armed and now_cr - crouch_ka_ts >= 0.2:
@@ -657,9 +749,11 @@ def main() -> int:
             if hat_y > 0:
                 pending_delta += 0.2
                 buzz(0.4, 80)
+                say("Faster.")
             elif hat_y < 0:
                 pending_delta -= 0.2
                 buzz(0.25, 80)
+                say("Slower.")
         prev_hat_y = hat_y
 
         # Dance chord: L1 + play-button, rising edge, deadman released,
@@ -712,6 +806,8 @@ def main() -> int:
                            "kind": "locomotion", "motion_key": key})
                 clip_cooldown_until = now_c + 2.0
                 buzz(0.7, 200)   # dance fired: single firm pulse
+                say({"G": "Gesture %d.", "A": "Dance %d.", "B": "Combat %d.",
+                     "M": "Medium dance %d."}[bank] % (idx + 1))
                 print(f"[pad-bridge] DANCE[{bank}] {idx + 1}/{len(lst)} "
                       f"-> {key}", flush=True)
             elif (lb and hat_up and not prev_hat_up and ready
@@ -728,6 +824,7 @@ def main() -> int:
                 send_clip({"action": "stop"})
                 clip_cooldown_until = now_c + 1.0
                 buzz(0.3, 100)   # stop: weak blip
+                say("Clip stopped.")
                 print("[pad-bridge] dance STOP chord (L1+R1) -> idle", flush=True)
             prev_a_next, prev_a_prev = a_next_b, a_prev_b
             prev_b_next, prev_b_prev = b_next_b, b_prev_b

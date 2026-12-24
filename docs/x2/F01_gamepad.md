@@ -142,7 +142,8 @@ The boot chain is `x2_pc2/x2-pad-autopair.service` ->
 pose-stream gate -> deploy -> pad bridge. Install everything with
 [`F10_real_robot_colcon.md`](F10_real_robot_colcon.md), then:
 
-1. Robot standing under the vendor MC, operator beside it, pad blinking.
+1. Robot on the gantry or held by a person, pad on. MC may be on or off: this branch
+   does not use it ([`NO_MC.md`](NO_MC.md)); the robot goes **limp** when SONIC takes it.
 2. Hold **L1+L2+R1+R2** ~3 s (rumble countdown), release, press **Y**.
 3. Watch the ritual log on PC2 (`${PC2_PREFIX}/log/`): `GATE PASSED` ->
    `x2_deploy STARTED`, then the deploy pane prints `Loaded ONNX: ...` and
@@ -154,7 +155,7 @@ Stop (robot): never kill the deploy tmux session on a standing robot. From
 the laptop:
 
 ```bash
-./gear_sonic_deploy/scripts/x2_pc2_daemons.sh stop --pc2-host <PC2_IP>   # RAMP_OUT -> MC handover
+./gear_sonic_deploy/scripts/x2_pc2_daemons.sh stop --pc2-host <PC2_IP>   # robot goes LIMP: hold it first
 ```
 
 ## Troubleshooting

@@ -26,6 +26,7 @@ x2_pc2/start_x2_hand_bridge.sh                     ${PC2_PREFIX}/log/start_x2_ha
 x2_pc2/start_x2_motor_monitor.sh                   ${PC2_PREFIX}/log/start_x2_motor_monitor.sh
 # pad chain (systemd unit is STAGED here; the operator sudo-installs it)
 gear_sonic/scripts/pc2_pad_daemon.py               ${PC2_PREFIX}/pc2_pad_daemon.py
+gear_sonic/scripts/x2_voice.py                      ${PC2_PREFIX}/x2_voice.py
 gear_sonic/scripts/x2_pad_autopair.py              ${PC2_PREFIX}/x2_pad_autopair.py
 x2_pc2/x2-pad-autopair.service                     ${PC2_PREFIX}/x2-pad-autopair.service
 # whole-body token service (frozen-G1 token set; unused by the dual-head ritual)

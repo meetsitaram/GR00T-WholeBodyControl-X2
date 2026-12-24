@@ -160,8 +160,9 @@ Other knobs there: `X2_RITUAL_TUNING`, `X2_ANCHOR_ORI_MODE`, `X2_PLANT`,
 `x2_pc2/ritual_start_demo.sh` (pad demo) / `x2_pc2/ritual_start_sonic.sh`
 chain: watchdog first (must own :5558) -> `pc2_kplanner_onnx.py` (streams the
 idle anchor, `--cmd-bind`) -> **pose-stream gate** (SUB :5558 must deliver
-frames, 12 s) -> `x2_pc2/start_x2_deploy_ritual.sh` (deploy, preflight posture
-check **before** MC stop, MC handover) -> pad bridge. The pad ritual
+frames, 12 s) -> `x2_pc2/start_x2_deploy_ritual.sh` (deploy with `--no-mc`: MC is
+told to stop, SONIC starts **limp** and stands up when held, see
+[`NO_MC.md`](NO_MC.md)) -> pad bridge. The pad ritual
 (hold L1+L2+R1+R2 3 s, then Y) fires it. `ENABLE_SCAN_GUARD=0` is the shipped
 default in both ritual scripts: the lidar obstacle guard (the lumi and
 scan-guard publisher scripts) is not shipped, and the kplanner's guard SUB (:5571) is
@@ -196,8 +197,9 @@ publishes poses to the watchdog.
 ./gear_sonic_deploy/scripts/x2_pc2_daemons.sh stop --pc2-host <PC2_IP>
 ```
 
-SIGINTs the deploy; `deploy_x2.sh` runs RAMP_OUT -> HOLD_FOR_MC -> MC
-restart. **Never `tmux kill-session` a live deploy on a standing robot**
+SIGINTs the deploy. **After a gamepad start (`--no-mc`) the robot goes limp: hold it
+first.** After a start without `--no-mc`, `deploy_x2.sh` runs RAMP_OUT -> HOLD_FOR_MC ->
+MC restart. **Never `tmux kill-session` a live deploy on a standing robot**
 (instant torque drop). On the pad, **A+X** + trigger pumps is the e-stop
 (soft stop, then full damping).
 
@@ -257,9 +259,9 @@ policy back. The deploy now has a `RECOVER` state:
 upright and hold it still with the feet on the ground and the knees bent.
 After 2 s the joints stiffen (1.5 s), then the legs straighten slowly (4 s or
 more). Keep supporting until it is standing and the policy is in control,
-then let go. If it tilts while rising it goes limp again at once. There is no
-audible cue yet (the deploy node has no TTS hook), so watch the log line
-`SAFE_HOLD -> RECOVER` in the ritual output.
+then let go. If it tilts while rising it goes limp again at once. The robot
+says each step ("Upright. Hold me still.", "Standing up. Keep holding me.",
+"Standing. Control engaged."): `x2_voice.py` follows the deploy pane's log.
 
 Sim rehearsal (verified 2026-09-22 with the shipped set): see
 [`F09_mujoco_sim.md`](F09_mujoco_sim.md), "Rehearsing a fall and the recovery".

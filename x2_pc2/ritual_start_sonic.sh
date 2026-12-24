@@ -12,7 +12,31 @@ start_tmux() {  # name, command
   # only trace was the tmux pane, which dies with the session.
   tmux new-session -d -s $1 "$2 ; rc=\$?; echo \"$(date +%F_%T) $1: EXITED rc=\$rc\" >> /home/run/gear-sonic/log/ritual_fired.log"
   echo "$(date +%F_%T) $1: STARTED" >> $LOG
+  STARTED="$STARTED $1"
 }
+STARTED=""
+# Outcome on the gamepad (2026-12-24, from x2-perception; the pad daemon's rumble
+# PULL on :5570): two long buzzes = SONIC has the robot, three short = refused.
+rumble() {  # strength ms count gap_ms
+  $PY -c "import zmq,json,time; s=zmq.Context().socket(zmq.PUSH); s.setsockopt(zmq.LINGER,500); s.connect('tcp://127.0.0.1:5570'); \
+s.send_string(json.dumps(dict(strength=$1,ms=$2,count=$3,gap_ms=$4))); time.sleep(0.2)" >/dev/null 2>&1 &
+}
+refuse() {  # why: log it, buzz, and end what THIS ritual started so the next one starts clean
+  echo "$(date +%F_%T) $1" >> $LOG
+  rumble 1.0 120 3 150
+  # A live deploy still leans on the planner and the watchdog: then touch nothing.
+  if ! tmux has-session -t x2_deploy 2>/dev/null; then
+    for s in $STARTED; do tmux kill-session -t $s 2>/dev/null && echo "$(date +%F_%T) $s: ended (start refused)" >> $LOG; done
+  fi
+  exit 1
+}
+# Spoken notes on the head speaker (x2_voice.py; X2_VOICE=0 = silent). Not in
+# STARTED: it stays up through a refused start, so it can say why. Speaks only.
+AIMDK=/agibot/software/housekeeper/bin/aimdk_msgs
+if [ "${X2_VOICE:-1}" != 0 ] && [ -f /home/run/gear-sonic/x2_voice.py ] && ! tmux has-session -t x2_voice 2>/dev/null; then
+  tmux new-session -d -s x2_voice "source /opt/ros/humble/setup.bash && export AMENT_PREFIX_PATH=$AIMDK:\$AMENT_PREFIX_PATH && export LD_LIBRARY_PATH=$AIMDK/lib:\$LD_LIBRARY_PATH && export PYTHONPATH=$AIMDK/local/lib/python3.10/dist-packages:\${PYTHONPATH:-} && export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 && $PY -u /home/run/gear-sonic/x2_voice.py --backend tts --log-dir /home/run/gear-sonic/log --hello 'Starting. Hold me.' 2>&1 | tee -a /home/run/gear-sonic/log/voice.log"
+  echo "$(date +%F_%T) x2_voice: STARTED" >> $LOG
+fi
 start_tmux x2_pose_watchdog "bash /home/run/gear-sonic/start_x2_pose_watchdog_local.sh"
 start_tmux x2_hand_bridge   "bash /home/run/gear-sonic/log/start_x2_hand_bridge.sh"
 start_tmux x2_motor_monitor "bash /home/run/gear-sonic/log/start_x2_motor_monitor.sh"
@@ -110,7 +134,7 @@ except zmq.Again:
     print("NO POSE STREAM"); sys.exit(1)
 PYEOF
 if [ $? -ne 0 ]; then
-  echo "$(date +%F_%T) GATE FAILED -- DEPLOY NOT STARTED" >> $LOG; exit 1
+  refuse "GATE FAILED -- DEPLOY NOT STARTED"
 fi
 echo "$(date +%F_%T) GATE PASSED" >> $LOG
 # PC2-RESIDENT ritual launcher (checked into repo, --no-confirm baked in),
@@ -126,29 +150,43 @@ echo "$(date +%F_%T) GATE PASSED" >> $LOG
 # killed one launch, and the next two chords did nothing and said so in no way
 # the operator could see. The log now reports what actually happened instead
 # of always "STARTED".
+LAUNCHED=0
+launch_deploy() {
+  # the pane also goes to a log: x2_voice.py follows it, and so does the outcome check below
+  : > /home/run/gear-sonic/log/deploy_pane.log
+  tmux new-session -d -s x2_deploy "bash /home/run/gear-sonic/start_x2_deploy_ritual.sh" \; \
+    pipe-pane -o "cat >> /home/run/gear-sonic/log/deploy_pane.log"
+  echo "$(date +%F_%T) x2_deploy: STARTED" >> $LOG
+  LAUNCHED=1
+}
 if tmux has-session -t x2_deploy 2>/dev/null; then
     PANE="$(tmux capture-pane -p -t x2_deploy -S -400 2>/dev/null)"
     if echo "$PANE" | grep -q "cmd exited with status="; then
         tmux kill-session -t x2_deploy 2>/dev/null
         echo "$(date +%F_%T) x2_deploy: cleared post-mortem pane" >> $LOG
-        tmux new-session -d -s x2_deploy "bash /home/run/gear-sonic/start_x2_deploy_ritual.sh"
-        echo "$(date +%F_%T) x2_deploy: STARTED" >> $LOG
-    elif echo "$PANE" | grep -q "stopping MC via PC1 EM HTTP API" \
-         && ! echo "$PANE" | grep -q "start-trigger sentinel touched"; then
-        # Stuck in the MC handoff (2026-09-23: with no PC1 address the
-        # `aima em stop-app mc` fallback hung forever). The deploy is still
-        # in STANDBY with its writer suppressed and MC owns the bus, so
-        # sweeping it is safe; the chord then launches a fresh deploy.
-        tmux kill-session -t x2_deploy 2>/dev/null
-        echo "$(date +%F_%T) x2_deploy: cleared stuck MC handoff (never took the bus)" >> $LOG
-        tmux new-session -d -s x2_deploy "bash /home/run/gear-sonic/start_x2_deploy_ritual.sh"
-        echo "$(date +%F_%T) x2_deploy: STARTED" >> $LOG
+        launch_deploy
     else
         echo "$(date +%F_%T) x2_deploy: already running -- SKIPPED (not started)" >> $LOG
+        rumble 1.0 120 3 150
     fi
 else
-    tmux new-session -d -s x2_deploy "bash /home/run/gear-sonic/start_x2_deploy_ritual.sh"
-    echo "$(date +%F_%T) x2_deploy: STARTED" >> $LOG
+    launch_deploy
+fi
+
+# Did the deploy really take the robot? (Background; the operator is holding the
+# robot and has no screen.) The pad then says it: two long buzzes or three short.
+if [ $LAUNCHED = 1 ]; then
+( PL=/home/run/gear-sonic/log/deploy_pane.log
+  for _ in $(seq 1 240); do
+    if grep -q "LIMP START: SONIC has the robot" $PL 2>/dev/null; then
+      echo "$(date +%F_%T) LIVE: SONIC has the robot, limp" >> $LOG; rumble 1.0 400 2 250; wait; exit 0
+    fi
+    if grep -q "cmd exited with status=" $PL 2>/dev/null; then
+      echo "$(date +%F_%T) DEPLOY REFUSED: exited before the handoff" >> $LOG; rumble 1.0 120 3 150; wait; exit 0
+    fi
+    sleep 0.5
+  done
+  echo "$(date +%F_%T) DEPLOY TIMEOUT: no handoff within 120 s" >> $LOG; rumble 1.0 120 3 150; wait ) &
 fi
 
 # Optional face-display reel (interact/x2_face.sh, not shipped in this release).
