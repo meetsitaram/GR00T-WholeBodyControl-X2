@@ -29,13 +29,19 @@ Triangle=Y). A printable map is `gamepad_control_map.html` in this directory.
 2. **Pump both triggers** (LT/RT):
    - first phase = **SOFT stop** — abort to idle stand;
    - **keep pumping ~1 s more** -> **PURE DAMPING** (full damp).
+- **One hand only:** hold **D-pad left**, double-tap **L2** (within 0.6 s) ->
+  **PURE DAMPING** at once. The taps never drive the robot. Clear it with the
+  full A+X gesture.
+- What you feel: soft stop = short strong buzz; damped = one long strong buzz,
+  then a light tick every 4 s while it stays latched; cleared = two short
+  strong buzzes; clear tried too early (< 5 s) = three light ticks.
 - Robot in a deep crouch / tilted low: go straight through to full damping.
-- MC stand-mode refusals while the robot is down are expected — never fight them.
+- **This branch never uses MC** ([`NO_MC.md`](NO_MC.md)): SONIC starts in damping mode, and ends in damping mode.
 - **Clearing it (toggle):** release A+X, wait **at least 5 s**, then do the
   same full gesture again (chord + pumps through to the damp phase). The
-  bridge logs `E-STOP CLEARED`. Nothing moves: the robot stays limp until
-  someone holds it upright and still for 2 s, then the deploy stands it up
-  (F10 "Fall recovery"). A repeat inside 5 s, or trigger hammering without
+  bridge logs `E-STOP CLEARED`. **Nothing moves: the robot stays in damping mode**
+  until you start SONIC again with the launch gesture (L1+R1+L2+R2 for 3 s,
+  then Y). A repeat inside 5 s, or trigger hammering without
   a fresh chord, is ignored and logged.
 
 ## Clip banks (L2 RELEASED; same chord again = next clip in bank; **L1+R1 = STOP**)
@@ -86,3 +92,18 @@ PY
 ```
 
 Print the HTML from a browser in landscape, or the PNG.
+
+## What the robot says
+
+`ritual_start_sonic.sh` starts `x2_voice.py` in its own tmux session
+(`x2_voice`). It speaks on the head speaker and commands nothing: start and
+refused start, damping mode and ready, e-stop / cleared / too early, safety stop,
+standing up, control engaged, clips, speed and crouch. Log: `log/voice.log`.
+Every gamepad action that changes what the robot does is spoken, except
+walking, turning and micro-steps; so are the steps of the start gesture (armed,
+too early, too late, cancelled) and a lost gamepad. Before the first start
+after boot nothing is running that could speak: go by the buzzes.
+`X2_VOICE=0` in the ritual's environment turns it off.
+
+The pad reports the outcome of a start too: **two long buzzes** = SONIC has
+the robot (in damping mode for a moment, then it eases to its stand pose: help it up), **three short buzzes** = refused (reason in `log/ritual_fired.log`).

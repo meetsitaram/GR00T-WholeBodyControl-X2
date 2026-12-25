@@ -243,3 +243,23 @@ waist_tilt_15:
       right_elbow_joint:           -0.5740
       waist_pitch_joint:           +0.2618  # +15 deg
       waist_roll_joint:            +0.2618  # +15 deg
+
+# ---------------------------------------------------------------------------
+# gantry_crouch -- ADDED 2026-12-24. Damping start on the strap gantry: strap low
+# enough that the feet stand on the floor and the knees are bent, so the robot
+# rises out of a slight crouch. Between stand_settled and the captured
+# gantry_dangle; not itself a capture. FK-grounded pelvis height.
+# ---------------------------------------------------------------------------
+gantry_crouch:
+  description: |
+    Slight crouch on the gantry, feet on the floor (stand_settled with 20 deg
+    more knee). For --start-damped with --strap-gantry.
+  pelvis_z: 0.632
+  band_length: -0.37
+  offsets_rad:
+    left_hip_pitch_joint: -0.1097
+    right_hip_pitch_joint: -0.1097
+    left_knee_joint: 0.1617
+    right_knee_joint: 0.1617
+    left_ankle_pitch_joint: -0.175
+    right_ankle_pitch_joint: -0.175

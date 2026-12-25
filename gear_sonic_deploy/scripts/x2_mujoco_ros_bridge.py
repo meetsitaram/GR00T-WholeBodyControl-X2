@@ -100,6 +100,14 @@ class ElasticBand:
         self.point = np.array([0.0, 0.0, 1.0])
         self.length = 0.0
         self.enable = True
+        self.yaw = 0.0  # heading the strap holds (scene_reset band_here)
+
+    def anchor_at(self, pos: np.ndarray, quat_wxyz: np.ndarray) -> None:
+        """Move the anchor above ``pos`` and keep the current heading, like a
+        gantry rolled along with the robot. Height still comes from ``length``."""
+        w, x, y, z = quat_wxyz
+        self.point = np.array([pos[0], pos[1], 1.0])
+        self.yaw = float(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
 
     def Advance(self, pose: np.ndarray) -> np.ndarray:
         pos     = pose[0:3]
@@ -113,6 +121,8 @@ class ElasticBand:
 
         quat_xyzw = np.array([quat[1], quat[2], quat[3], quat[0]])
         rot = scipy.spatial.transform.Rotation.from_quat(quat_xyzw)
+        if self.yaw:
+            rot = rot * scipy.spatial.transform.Rotation.from_euler("z", -self.yaw)
         rotvec = rot.as_rotvec()
         torque = -self.kp_ang * rotvec - self.kd_ang * ang_vel
 
@@ -129,6 +139,56 @@ class ElasticBand:
         elif key == glfw.KEY_9:
             self.enable = not self.enable
             print(f"[bridge] ElasticBand enable: {self.enable}", flush=True)
+
+
+class StrapGantry:
+    """Two straps from an overhead bar to the shoulders. Pull only: unlike
+    ``ElasticBand`` nothing holds the body level or in place, so a damped robot
+    sags, leans and swings as it does on the real gantry. ``length`` keeps the
+    band's meaning (pelvis hangs at about 1.0 + length when upright)."""
+
+    BAR_Z, BAR_HALF = 2.1, 0.20              # overhead bar height, half spread (m)
+    ATTACH = ((0.014, 0.12, 0.24), (0.014, -0.12, 0.24))   # on torso_link (m)
+    TORSO_ABOVE_PELVIS = 0.155
+    KP, KD = 6000.0, 300.0                   # per strap (N/m, N s/m)
+    STEADY = 25.0                            # someone's hand on it, sideways only (N s/m)
+
+    def __init__(self, model):
+        self.body = int(model.body("torso_link").id)
+        self.weight = float(model.body_subtreemass[model.body("pelvis").id]) * 9.81
+        self.xy, self.yaw = np.zeros(2), 0.0
+
+    def anchor_at(self, pos, quat_wxyz) -> None:
+        w, x, y, z = quat_wxyz
+        self.xy = np.array(pos[:2], float)
+        self.yaw = float(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+    def wrench(self, model, data, length: float) -> np.ndarray:
+        """World force + torque about the torso's centre of mass."""
+        R = data.xmat[self.body].reshape(3, 3)
+        com = data.xipos[self.body]
+        vel = np.zeros(6)
+        mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_XBODY, self.body, vel, 0)
+        side = np.array([-np.sin(self.yaw), np.cos(self.yaw)])
+        out = np.zeros(6)
+        for (ax, ay, az) in self.ATTACH:
+            s = 1.0 if ay > 0 else -1.0
+            p = data.xpos[self.body] + R @ np.array([ax, ay, az])
+            v = vel[3:] + np.cross(vel[:3], p - data.xpos[self.body])
+            bar = np.array([*(self.xy + s * self.BAR_HALF * side), self.BAR_Z])
+            d = bar - p
+            dist = float(np.linalg.norm(d))
+            drop = self.BAR_Z - (1.0 + length + self.TORSO_ABOVE_PELVIS + az)
+            full = float(np.hypot(drop, self.BAR_HALF - abs(ay)))
+            rest = full - self.weight / 2 / self.KP      # hangs at the asked height
+            if dist <= rest or dist < 1e-6:
+                continue                                 # slack
+            u = d / dist
+            f = max(0.0, self.KP * (dist - rest) - self.KD * float(v @ u)) * u
+            out[:3] += f
+            out[3:] += np.cross(p - com, f)
+        out[:2] -= self.STEADY * vel[3:5]
+        return out
 
 
 def _load_eval_x2():
@@ -326,6 +386,9 @@ Examples:
                         "target ~3 cm above the bent pelvis (~88 %% body "
                         "weight supported, ~12 %% on feet). Viewer keys 7/8 "
                         "still tweak at runtime.")
+    p.add_argument("--strap-gantry", action="store_true",
+                   help="Hang the robot by two shoulder straps that can only pull, "
+                        "instead of the band's rigid grip on the pelvis.")
     p.add_argument("--band-kp-mult", type=float, default=1.0,
                    help="Multiplier on the ElasticBand's kp_pos / kd_pos. "
                         "1.0 = current 10000 / 1000 (stiff, near critically "
@@ -837,6 +900,11 @@ class X2MujocoRosBridge:
         elif not args.no_elastic_band and not self.has_floating_base:
             print("[bridge] ElasticBand requested but MJCF has no floating "
                   "base; band disabled.", file=sys.stderr)
+
+        self.strap: Optional[StrapGantry] = None
+        if args.strap_gantry and self.elastic_band is not None:
+            self.strap = StrapGantry(self.mj_model)
+            print("[bridge] strap gantry: two shoulder straps, pull only", flush=True)
 
         # --- ROS 2 ---
         self.node = rclpy.create_node("x2_mujoco_ros_bridge")
@@ -1725,9 +1793,15 @@ class X2MujocoRosBridge:
         # Sim-only test hooks: elastic band on/off and length ("someone
         # holds the robot up" for the deploy's RECOVER rehearsal).
         if self.elastic_band is not None:
+            if payload.get("band_here"):
+                link = self.band_attached_link
+                self.elastic_band.anchor_at(self.mj_data.xpos[link], self.mj_data.xquat[link])
+                if self.strap is not None:
+                    self.strap.anchor_at(self.mj_data.xpos[self.strap.body], self.mj_data.xquat[link])
             if "band_length" in payload:
                 self.elastic_band.length = float(payload["band_length"])
-                print(f"[bridge] scene_reset: band length -> {self.elastic_band.length:.2f} m", flush=True)
+                if "band_enable" in payload:
+                    print(f"[bridge] scene_reset: band length -> {self.elastic_band.length:.2f} m", flush=True)
             if "band_enable" in payload:
                 self.elastic_band.enable = bool(payload["band_enable"])
                 if self.elastic_band.enable:
@@ -1800,6 +1874,11 @@ class X2MujocoRosBridge:
                 "command) -- robot is now under gravity."
             )
 
+        if self.strap is not None:
+            self.mj_data.xfrc_applied[self.strap.body] = (
+                self.strap.wrench(self.mj_model, self.mj_data, self.elastic_band.length)
+                if self.elastic_band.enable else np.zeros(6))
+            return
         link = self.band_attached_link
         if self.elastic_band.enable:
             pose = np.concatenate([

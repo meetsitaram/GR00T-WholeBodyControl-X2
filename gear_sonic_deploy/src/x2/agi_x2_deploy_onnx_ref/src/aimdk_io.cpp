@@ -153,6 +153,19 @@ void AimdkIo::ValidateJointNames(const aimdk_msgs::msg::JointStateArray& msg,
               group_name, start_mj_idx, start_mj_idx + group_len);
 }
 
+// AimDK v0.9 JointState carries coil_temp / motor_temp; v1.0 dropped them (they
+// moved to /aima/hal/joint/norealtime/*). Without them the temperatures stay 0,
+// so the warn-only ThermalMonitor stays silent.
+template <typename J>
+static auto CopyTemps(const J& j, double& coil_c, double& motor_c, int)
+    -> decltype(j.coil_temp, j.motor_temp, void())
+{
+  coil_c  = static_cast<double>(j.coil_temp);
+  motor_c = static_cast<double>(j.motor_temp);
+}
+template <typename J>
+static void CopyTemps(const J&, double&, double&, long) {}
+
 void AimdkIo::IngestJointGroup(const aimdk_msgs::msg::JointStateArray& msg,
                                std::size_t start_mj_idx,
                                std::size_t group_len,
@@ -165,10 +178,8 @@ void AimdkIo::IngestJointGroup(const aimdk_msgs::msg::JointStateArray& msg,
   for (std::size_t i = 0; i < group_len; ++i) {
     latest_state_.joint_pos_mj[start_mj_idx + i] = msg.joints[i].position;
     latest_state_.joint_vel_mj[start_mj_idx + i] = msg.joints[i].velocity;
-    latest_state_.coil_temp_c[start_mj_idx + i] =
-        static_cast<double>(msg.joints[i].coil_temp);
-    latest_state_.motor_temp_c[start_mj_idx + i] =
-        static_cast<double>(msg.joints[i].motor_temp);
+    CopyTemps(msg.joints[i], latest_state_.coil_temp_c[start_mj_idx + i],
+              latest_state_.motor_temp_c[start_mj_idx + i], 0);
   }
   out_stamp_field = SteadyNowSec();
   out_seen_field  = true;

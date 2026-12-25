@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
 import subprocess
 import time
 
@@ -66,6 +68,16 @@ def wait_for_pad() -> "pygame.joystick.Joystick":
             print(f"[pc2-pad] pad: {js.get_name()}", flush=True)
             return js
         time.sleep(2)
+
+
+def say(text: str, prio: int = 8) -> None:
+    """Spoken note through x2_voice.py; nothing listening = nothing said. X2_VOICE=0 turns it off."""
+    if os.environ.get("X2_VOICE", "1") != "0":
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(json.dumps({"text": text, "prio": prio}).encode(), ("127.0.0.1", 5695))
+        except OSError:
+            pass
 
 
 def main() -> int:
@@ -113,6 +125,10 @@ def main() -> int:
     hold_pulses = 0     # arming-progress pulses sent this hold (1/sec, 3 total)
     armed_until = 0.0
     cooldown_until = 0.0
+    fired_at = 0.0
+    launch = None       # the start command of the last confirm
+    told_wait = False
+    let_go = told_let_go = False
     last_state = None
     tick = 1.0 / args.rate
 
@@ -148,7 +164,9 @@ def main() -> int:
         if pygame.joystick.get_count() == 0:
             print("[pc2-pad] pad LOST -> waiting for reconnect...", flush=True)
             hold_start, armed_until = None, 0.0
+            say("Gamepad lost.", 10)
             js = wait_for_pad()
+            say("Gamepad connected.")
             btn_confirm, btns_disarm = face_buttons(js.get_name())
             rumble(0.6, 300)   # reconnect cue
             continue
@@ -175,27 +193,51 @@ def main() -> int:
         # 2) start ritual (disabled during post-fire cooldown)
         all_four = (btns[BTN_LB] and btns[BTN_RB]
                     and axes[AXIS_LT] > 0.5 and axes[AXIS_RT] > 0.5)
-        if now >= cooldown_until:
+        if now >= cooldown_until or (now >= fired_at + 3.0 and launch is not None
+                                     and launch.poll() is not None):
+            told_wait = False
+            if armed_until and now >= armed_until:
+                armed_until = 0.0
+                print("[pc2-pad] window passed without the confirm button -> DISARMED", flush=True)
+                say("Too late. Start cancelled.")
             if now < armed_until:
-                if btns[btn_confirm]:
-                    print(f"[pc2-pad] *** CONFIRMED -> starting sonic daemons ***",
+                # Only a fresh press counts, after all four are let go: on 2026-12-25 the robot
+                # stood up while the operator still held them.
+                held = (btns[BTN_LB] or btns[BTN_RB] or axes[AXIS_LT] > -0.5 or axes[AXIS_RT] > -0.5)
+                if btns[btn_confirm] and not let_go:
+                    if not told_let_go:
+                        told_let_go = True
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] confirm button before the hold was "
+                              f"let go -> ignored (buttons {btns}, axes {axes})", flush=True)
+                        say("Let go first, then press Y.")
+                elif not let_go:
+                    let_go = not held
+                    if let_go:
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] hold let go, waiting for the confirm button",
+                              flush=True)
+                elif btns[btn_confirm]:
+                    print(f"[pc2-pad {time.strftime('%H:%M:%S')}] *** CONFIRMED -> starting sonic daemons *** "
+                          f"(buttons {btns}, axes {axes})",
                           flush=True)
-                    # 30s lockout, then the ritual can fire again (needed for
-                    # failed-preflight retries); the ritual itself is the
-                    # safety, the cooldown just prevents double-launch.
+                    # Lockout while the start command runs (3 s at least, 30 s at most:
+                    # after an e-stop the same gesture starts SONIC again). The ritual
+                    # itself is the safety, this just prevents a double launch.
                     cooldown_until = now + 30.0
+                    fired_at = now
                     armed_until = 0.0
                     rumble(1.0, 800)   # ignition: long strong buzz
-                    subprocess.Popen(args.start_cmd, shell=True)
+                    launch = subprocess.Popen(args.start_cmd, shell=True)
                 elif any(btns[i] for i in btns_disarm):
                     print("[pc2-pad] other button during window -> DISARMED",
                           flush=True)
                     rumble(0.3, 100)   # weak blip: disarmed
+                    say("Start cancelled.")
                     armed_until = 0.0
             elif all_four:
                 if hold_start is None:
                     hold_start = now
                     hold_pulses = 0
+                    say("Start gesture. Keep holding.")
                     print("[pc2-pad] all-four hold detected; keep holding "
                           f"{HOLD_S:.0f}s to arm...", flush=True)
                 else:
@@ -207,16 +249,22 @@ def main() -> int:
                         rumble(0.6, 150)
                     if elapsed >= HOLD_S:
                         armed_until = now + WINDOW_S
+                        let_go = told_let_go = False
                         hold_start = None
-                        print(f"[pc2-pad] >>> ARMED for {WINDOW_S:.0f}s -- press "
-                              f"TOP face button (Y/Triangle) to START SONIC "
+                        say("Armed. Let go and press Y.")
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] >>> ARMED for {WINDOW_S:.0f}s -- "
+                              f"let go, then press the TOP face button (Y/Triangle) to START SONIC "
                               f"(anything else disarms) <<<",
                               flush=True)
             else:
                 if hold_start is not None:
                     print("[pc2-pad] hold released early -> reset", flush=True)
+                    say("Released too early. Start cancelled.")
                 hold_start = None
                 hold_pulses = 0
+        elif all_four and not told_wait:
+            told_wait = True
+            say("Still starting. Wait.")
 
         time.sleep(tick)
 

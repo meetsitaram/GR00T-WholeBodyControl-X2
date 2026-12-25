@@ -341,6 +341,9 @@ DEPLOY_EXTRA_ARGS=()
 # defaults to "off" so sim-to-real fidelity tests are unchanged. See
 # x2_deploy_onnx_ref.cpp::CliArgs::WristBypass for the full rationale.
 WRIST_BYPASS=""
+# Arm bypass (manipulation mode): forwarded as --arm-bypass {off,left,right,both}; see
+# src/x2/agi_x2_deploy_onnx_ref/include/arm_bypass.hpp.
+ARM_BYPASS=""
 # Head bypass: forwarded to the deploy binary as --head-bypass {off,ref}.
 # When "ref" (and the pose feed is ZMQ), the C++ deploy overwrites
 # target_pos_mj for the 2 head DOFs (head_yaw MJ 29, head_pitch MJ 30)
@@ -567,6 +570,10 @@ REQUIRE_STAND_DEFAULT=true
 
 # Behaviour toggles
 NO_STOP_MC=false
+# --no-mc: never depend on MC. MC is only told to stop; SONIC waits for the joint
+# bus to go quiet, starts in damping mode, stands the robot up itself (the RECOVER gate) and
+# ends in damping mode. MC is never walked to a stand first and never restarted afterwards.
+NO_MC=false
 # OBSERVE-ONLY mode. Passes --no-publish to the deploy node, which then never
 # writes to the motor bus in ANY state. Setting this FORCES NO_STOP_MC=true:
 # a muted deploy plus a stopped MC means nothing at all is commanding the
@@ -1142,6 +1149,12 @@ docs/source/references/x2_zmq_protocol.md):
                               wrapper flag here.
   --vla-debug-topic TOPIC     Topic prefix for x2_debug frames
                               (default: $VLA_DEBUG_TOPIC).
+  --no-mc                     Never depend on MC (real robot): tell it to stop, take
+                              over when the joint bus is quiet, start in DAMPING MODE, stand up
+                              when held upright and still, end in damping mode. MC is not brought back.
+  --arm-bypass MODE           {off, left, right, both}. Manipulation mode: the
+                              selected arm(s) follow the ZMQ reference directly
+                              (before the safety stack). Needs --vla.
   --wrist-bypass MODE         {off, ik}. Forwarded to the deploy binary as
                               --wrist-bypass. When 'ik' (and --vla is set),
                               the deploy overwrites target_pos_mj for the
@@ -1417,6 +1430,8 @@ while [[ $# -gt 0 ]]; do
         --onnxruntime-root)   ONNXRUNTIME_ROOT="$2"; shift 2 ;;
         --mc-em-url)          MC_EM_URL="$2"; shift 2 ;;
         --no-stop-mc)         NO_STOP_MC=true; shift ;;
+        --no-mc)              NO_MC=true; REQUIRE_STAND_DEFAULT=false; HOLD_FOR_MC_TIMEOUT_S=0
+                              DEPLOY_EXTRA_ARGS+=("--start-damped"); shift ;;
         # OBSERVE-ONLY. Forces NO_STOP_MC=true unconditionally -- this is an
         # interlock, not a default, so no flag ordering or combination can
         # produce "deploy muted AND MC stopped" (= nothing commanding the
@@ -1469,6 +1484,7 @@ while [[ $# -gt 0 ]]; do
         --vla-resume-topic)   VLA_RESUME_TOPIC="$2"; shift 2 ;;
         --deploy-extra-arg)   DEPLOY_EXTRA_ARGS+=("$2"); shift 2 ;;
         --wrist-bypass)       WRIST_BYPASS="$2"; shift 2 ;;
+        --arm-bypass)         ARM_BYPASS="$2"; shift 2 ;;
         --head-bypass)        HEAD_BYPASS="$2"; shift 2 ;;
         --no-hand-bridge)             HAND_BRIDGE_ENABLED=false; shift ;;
         --hand-bridge-sides)          HAND_BRIDGE_SIDES="$2"; shift 2 ;;
@@ -2075,6 +2091,7 @@ fi
 [[ -n "$INTRA_OP_THREADS" ]]  && ROS2_ARGS+=("--intra-op-threads" "$INTRA_OP_THREADS")
 [[ -n "$OBS_DUMP" ]]          && ROS2_ARGS+=("--obs-dump" "$OBS_DUMP")
 [[ -n "$WRIST_BYPASS" ]]      && ROS2_ARGS+=("--wrist-bypass" "$WRIST_BYPASS")
+[[ -n "$ARM_BYPASS" ]]        && ROS2_ARGS+=("--arm-bypass" "$ARM_BYPASS")
 [[ -n "$HEAD_BYPASS" ]]       && ROS2_ARGS+=("--head-bypass" "$HEAD_BYPASS")
 $DRY_RUN                      && ROS2_ARGS+=("--dry-run")
 $NO_PUBLISH                   && ROS2_ARGS+=("--no-publish")
@@ -2142,6 +2159,9 @@ if [[ "$MODE" != "sim" ]] || [[ "${VLA_MODE:-false}" == "true" ]]; then
         # logs a loud warning -- so this default minimises the takeover
         # snap on the common case (operator just runs ./deploy_x2.sh local).
         STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_stand_default_pose.yaml"
+        # Without MC the robot stands up to SONIC's own pose, not MC's.
+        [[ " ${DEPLOY_EXTRA_ARGS[*]:-} " == *" --start-damped "* ]] \
+            && STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_sonic_stand_pose.yaml"
     fi
     if [[ -f "$STAND_POSE_YAML" ]]; then
         ROS2_ARGS+=("--stand-default-pose" "$STAND_POSE_YAML")
@@ -2440,7 +2460,8 @@ PY
     esac
     if [[ -n "$aima_subcmd" ]] && command -v aima &>/dev/null; then
         echo -e "$(ts) ${YELLOW}[mc-em]${NC} HTTP $url failed (rc=$http_rc); trying 'aima em $aima_subcmd mc' ..." >&2
-        if aima em "$aima_subcmd" mc >/dev/null 2>&1; then
+        # timeout: this CLI has hung for good before (2026-09-23), leaving a chord with no outcome
+        if timeout 20 aima em "$aima_subcmd" mc </dev/null >/dev/null 2>&1; then
             echo -e "$(ts) ${GREEN}[mc-em]${NC} aima em $aima_subcmd mc OK." >&2
             return 0
         fi
@@ -3921,33 +3942,53 @@ else
         # holding the robot).
         echo ""
         echo -e "$(ts) ${BLUE}[handoff]${NC} stopping MC via PC1 EM HTTP API ($MC_EM_URL) ..."
-        if ! mc_em_post stop_app; then
-            echo -e "$(ts) ${RED}[handoff]${NC} POST $MC_EM_URL/json/stop_app failed."
-            echo -e "${YELLOW}  Possible causes:${NC}"
-            echo -e "${YELLOW}    - host has no route to PC1 (check the SDK NIC IP / SDK cable / PC1_HOST)${NC}"
-            echo -e "${YELLOW}    - PC1 EM is not running${NC}"
-            echo -e "${YELLOW}    - MC is already stopped from a previous run (use --no-stop-mc)${NC}"
-            cleanup_bg_deploy_on_cancel
-            exit 1
-        fi
-        MC_STOPPED_BY_US=true
-        # Replace the cancel trap with the cleanup trap. From now on
-        # any unexpected exit must restart MC.
-        trap restart_mc_on_exit EXIT INT TERM
+        if $NO_MC; then
+            # The answer to the stop request is not trusted: on 2026-12-24 MC stopped but
+            # replied after curl's 5 s, this script gave up, and nothing drove the robot.
+            # The deploy itself watches the bus and takes over once it is quiet; if it never
+            # is, the deploy exits without publishing and MC still has the robot.
+            : > "$START_TRIGGER_SENTINEL"
+            ( for _ in 1 2 3; do
+                  kill -0 "$DEPLOY_PID" 2>/dev/null || break
+                  rc=0
+                  curl -fsS -X POST -H 'Content-Type: application/json' --connect-timeout 3 --max-time 9 \
+                      -d '{"app_name":"mc"}' "$MC_EM_URL/json/stop_app" >/dev/null 2>&1 || rc=$?
+                  echo "$(ts) [handoff] stop request answered with curl rc=$rc (information only)"
+                  [[ $rc -eq 0 ]] && break
+                  sleep 2
+                  [[ -f "$START_TRIGGER_SENTINEL" ]] || break      # already taken over
+              done ) &
+            trap restart_mc_on_exit EXIT INT TERM     # MC_STOPPED_BY_US stays false: cleans up, never restarts MC
+            echo -e "$(ts) ${GREEN}[handoff]${NC} no-mc: MC told to stop; SONIC starts in damping mode once the joint bus is quiet."
+        else
+            if ! mc_em_post stop_app; then
+                echo -e "$(ts) ${RED}[handoff]${NC} POST $MC_EM_URL/json/stop_app failed."
+                echo -e "${YELLOW}  Possible causes:${NC}"
+                echo -e "${YELLOW}    - host has no route to PC1 (check the SDK NIC IP / SDK cable / PC1_HOST)${NC}"
+                echo -e "${YELLOW}    - PC1 EM is not running${NC}"
+                echo -e "${YELLOW}    - MC is already stopped from a previous run (use --no-stop-mc)${NC}"
+                cleanup_bg_deploy_on_cancel
+                exit 1
+            fi
+            MC_STOPPED_BY_US=true
+            # Replace the cancel trap with the cleanup trap. From now on
+            # any unexpected exit must restart MC.
+            trap restart_mc_on_exit EXIT INT TERM
 
-        # Fire the start-trigger sentinel IMMEDIATELY after stop_app's
-        # synchronous return. The HTTP POST to PC1's EM is itself the
-        # confirmation that MC's process has stopped -- if it hadn't,
-        # mc_em_post would have returned non-zero and we'd have bailed
-        # already. Skipping the publisher-count verify shaves ~3 s off
-        # the Y -> CONTROL latency. Note: in the STANDBY architecture
-        # `ros2 topic info` would always report >= 1 publisher because
-        # the deploy node's own AimdkIo publisher is alive throughout
-        # STANDBY (just gated from publishing); the legacy "expected 0"
-        # check was guaranteed to fail and waste ~3 s polling for an
-        # impossible state.
-        : > "$START_TRIGGER_SENTINEL"
-        echo -e "$(ts) ${GREEN}[handoff]${NC} start-trigger sentinel touched -> deploy entering CONTROL."
+            # Fire the start-trigger sentinel IMMEDIATELY after stop_app's
+            # synchronous return. The HTTP POST to PC1's EM is itself the
+            # confirmation that MC's process has stopped -- if it hadn't,
+            # mc_em_post would have returned non-zero and we'd have bailed
+            # already. Skipping the publisher-count verify shaves ~3 s off
+            # the Y -> CONTROL latency. Note: in the STANDBY architecture
+            # `ros2 topic info` would always report >= 1 publisher because
+            # the deploy node's own AimdkIo publisher is alive throughout
+            # STANDBY (just gated from publishing); the legacy "expected 0"
+            # check was guaranteed to fail and waste ~3 s polling for an
+            # impossible state.
+            : > "$START_TRIGGER_SENTINEL"
+            echo -e "$(ts) ${GREEN}[handoff]${NC} start-trigger sentinel touched -> deploy entering CONTROL."
+        fi
 
         # Hand bridge: MC has been silenced and the deploy is about to
         # publish its first body command; this is the right moment to
@@ -3973,7 +4014,9 @@ else
         # itself). >= 2 means MC didn't actually stop and we're about
         # to dual-publish; surface that loudly (still proceed -- bailing
         # now would leave the robot half-committed).
-        if command -v ros2 &>/dev/null; then
+        # Not with --no-mc: MC is still on its way out here, and the deploy itself
+        # waits for a quiet bus and reports anyone who commands later.
+        if ! $NO_MC && command -v ros2 &>/dev/null; then
             (
                 ARM_CMD_PUBS=$(timeout 1 ros2 topic info /aima/hal/joint/arm/command 2>/dev/null \
                     | awk '/Publisher count:/ {print $NF}')

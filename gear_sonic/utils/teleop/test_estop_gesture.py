@@ -305,6 +305,35 @@ def test_wiring_a_plus_x_reserved_for_estop():
                         f"{line.strip()!r}")
 
 
+def _quick_estop():
+    """QuickEstop lives in the pad bridge, which needs pygame: load the class alone."""
+    import ast
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "..", "scripts", "pad_locomotion_bridge.py")).read()
+    node = next(n for n in ast.parse(src).body
+                if isinstance(n, ast.ClassDef) and n.name == "QuickEstop")
+    ns: dict = {}
+    exec(compile(ast.Module([node], []), "QuickEstop", "exec"), ns)
+    return ns["QuickEstop"]()
+
+
+def _taps(q, gap_s, dpad=True, r2=False):
+    fired = [q.tick(dpad, False, r2, 0.0), q.tick(dpad, True, r2, 0.1)]
+    drive_blocked = q.blocks_drive
+    fired += [q.tick(dpad, False, r2, 0.2), q.tick(dpad, True, r2, 0.1 + gap_s)]
+    return any(fired), drive_blocked
+
+
+def test_quick_estop_double_tap_fires_and_never_drives():
+    assert _taps(_quick_estop(), 0.3) == (True, True)
+
+
+def test_quick_estop_ignores_slow_taps_and_missing_dpad():
+    assert _taps(_quick_estop(), 0.9)[0] is False
+    assert _taps(_quick_estop(), 0.3, dpad=False) == (False, False)
+    assert _taps(_quick_estop(), 0.3, r2=True)[0] is False
+
+
 def test_wiring_both_surfaces_use_default_detector():
     """Threshold changes must go through EstopGesture defaults (covered
     by this suite), not per-surface constructor overrides."""
