@@ -3019,9 +3019,11 @@ class X2Deploy {
         }
         if (standing) {
           // Hand back to the policy exactly like WAIT_FOR_CONTROL -> CONTROL:
-          // soft-start ramp from the measured pose, watchdogs reset, LPF
-          // re-seeded, reference re-anchored to the current heading.
-          if (fresh) ramp_.Reset(rs.joint_pos_mj); else ramp_.Reset();
+          // soft-start ramp, watchdogs reset, LPF re-seeded, reference
+          // re-anchored to the current heading.
+          // Blend from the targets being held, not the measured pose: the gap between
+          // them is what carries the weight, and dropping it let the robot sag for a moment.
+          ramp_.Reset(sc.target_pos_mj);
           watchdog_.Reset();
           prop_buf_.Reset();
           last_action_il_.fill(0.0);
@@ -3034,7 +3036,7 @@ class X2Deploy {
           control_entry_s_ = now;
           RCLCPP_WARN(node_->get_logger(),
                       "RECOVER complete (%.1f s, %s, attempt #%d) "
-                      "-> CONTROL with a fresh soft-start ramp from the measured pose",
+                      "-> CONTROL with a fresh soft-start ramp from the held pose",
                       t, assist_ ? "assist" : "stiffen + stand-up", recover_count_);
           recorder_.Trigger("recover_done");
           state_.store(State::CONTROL);
