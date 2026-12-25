@@ -24,6 +24,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -34,9 +35,11 @@ SAFETY, WARN, INFO = 10, 8, 6
 # (regex on one log line, text, priority); first match wins; None text = ignore.
 RITUAL = [
     (r"RITUAL START", "Starting. Hold me.", INFO),
+    (r"RE-START REFUSED: no answer", "No answer from the controller.", WARN),
+    (r"x2_deploy: still starting", "Still starting. Wait.", WARN),
     (r"GATE FAILED", "Start refused. No motion stream from the planner.", WARN),
     (r"GATE PASSED", "Checks passed.", INFO),
-    (r"x2_deploy: already running", "Already running. To stand again, clear the emergency stop.", WARN),
+    (r"x2_deploy: already running", "Already running, and not limp.", WARN),
     (r"DEPLOY REFUSED", "Start refused. Check the log.", WARN),
     (r"DEPLOY TIMEOUT", "No answer from the controller. Check the log.", WARN),
     (r"pc2_kplanner: EXITED", "Warning. The planner stopped.", SAFETY),
@@ -53,8 +56,11 @@ DEPLOY = [
     (r"robot reads upright", "Upright. Hold me still.", WARN),
     (r"operator E-STOP on pose wire", "Limp. Hold me.", SAFETY),
     (r"\[mc-em\].*stop-app mc also failed|/json/stop_app failed", "Start refused. The robot controller did not stop.", WARN),
+    (r"START IGNORED: not limp", "Already standing. Start ignored.", WARN),
+    (r"START IGNORED: robot state", "No sensor data. I stay limp.", SAFETY),
+    (r"START IGNORED: the e-stop", "Release the emergency stop first.", SAFETY),
     (r"LIMP START REFUSED", "Start refused. The robot controller did not stop.", SAFETY),
-    (r"LIMP START: SONIC has the robot", "I am limp. Hold me, I am standing up.", SAFETY),
+    (r"LIMP START: SONIC has the robot", "I am limp.", SAFETY),
     (r"ANOTHER CONTROLLER is commanding", "Warning. Another controller is running.", SAFETY),
     (r"\[handoff\].*stopping MC", "Taking over now. Hold me.", WARN),
     (r"bus check WARNING", "Warning. The robot controller may still be running.", SAFETY),
@@ -63,6 +69,7 @@ DEPLOY = [
     (r"SAFE_IDLE -> CONTROL", "Motion stream back.", INFO),
     (r"CONTROL -> SAFE_IDLE", "Motion stream lost. Holding still.", WARN),
     (r"state stale 3 consecutive", "Sensors lost. Going limp. Hold me.", SAFETY),
+    (r"operator E-STOP \(wire flag\)", None, 0),        # said above
     (r"-> SAFE_HOLD\s*$", "Safety stop. Hold me.", SAFETY),
     (r"cmd exited with status=0", "Control stopped.", WARN),
     (r"cmd exited with status=", "Control stopped with an error.", WARN),
@@ -118,6 +125,16 @@ class Speaker:
                 print(f"speak failed: {e!r}", flush=True)
 
     def _play(self, text: str, prio: int) -> None:
+        if self.backend == "pc":
+            p = subprocess.Popen(["spd-say", "--wait", "--", text])
+            t_end = time.monotonic() + 10.0
+            while p.poll() is None and time.monotonic() < t_end:
+                with self.cv:
+                    if prio < SAFETY and self.q and self.q[0][1] >= SAFETY:
+                        subprocess.run(["spd-say", "--cancel"], check=False)
+                        return
+                time.sleep(0.05)
+            return
         if self.backend != "tts":
             return
         r = self.PlayTts.Request()
@@ -187,7 +204,8 @@ class Tail:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--backend", choices=("tts", "print"), default="tts")
+    ap.add_argument("--backend", choices=("tts", "pc", "print"), default="tts",
+                    help="tts = the robot's head speaker, pc = this computer (spd-say), print = log only")
     ap.add_argument("--log-dir", default=os.path.join(os.environ.get("PC2_PREFIX", "/home/run/gear-sonic"), "log"))
     ap.add_argument("--hello", default="", help="said once at start")
     ap.add_argument("--replay", help="print the notes for a recorded log folder, then exit")

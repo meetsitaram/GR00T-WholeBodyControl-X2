@@ -30,6 +30,33 @@ refuse() {  # why: log it, buzz, and end what THIS ritual started so the next on
   fi
   exit 1
 }
+# SONIC already runs and is limp (e-stop released, or it fell): the same gesture stands it up
+# again (as x2-perception). The deploy decides; its log line says whether it did.
+restart_running() {
+  PL=/home/run/gear-sonic/log/deploy_pane.log
+  if ! grep -q "LIMP START: SONIC has the robot" $PL 2>/dev/null; then
+    echo "$(date +%F_%T) x2_deploy: still starting -- gesture ignored" >> $LOG; rumble 1.0 120 3 150; return
+  fi
+  N=$(grep -c "RECOVER (attempt" $PL); L0=$(wc -l < $PL)
+  touch /dev/shm/x2_sonic_start
+  for _ in $(seq 1 15); do
+    sleep 0.1
+    if [ "$(grep -c "RECOVER (attempt" $PL)" -gt "$N" ]; then
+      echo "$(date +%F_%T) RE-START: standing up again" >> $LOG; rumble 1.0 400 2 250; return
+    fi
+  done
+  rm -f /dev/shm/x2_sonic_start
+  WHY=$(tail -n +$((L0+1)) $PL | grep "START IGNORED" | tail -1 | sed 's/.*START IGNORED: //')
+  echo "$(date +%F_%T) RE-START REFUSED: ${WHY:-no answer from the controller}" >> $LOG
+  rumble 1.0 120 3 150
+}
+deploy_running() {
+  tmux has-session -t x2_deploy 2>/dev/null && ! tmux capture-pane -p -t x2_deploy -S -400 2>/dev/null | grep -q "cmd exited with status="
+}
+if deploy_running && tmux has-session -t pc2_kplanner 2>/dev/null && tmux has-session -t x2_pose_watchdog 2>/dev/null \
+    && tmux has-session -t pad_bridge 2>/dev/null; then
+  restart_running; wait; exit 0
+fi
 # Spoken notes on the head speaker (x2_voice.py; X2_VOICE=0 = silent). Not in
 # STARTED: it stays up through a refused start, so it can say why. Speaks only.
 AIMDK=/agibot/software/housekeeper/bin/aimdk_msgs
@@ -166,8 +193,7 @@ if tmux has-session -t x2_deploy 2>/dev/null; then
         echo "$(date +%F_%T) x2_deploy: cleared post-mortem pane" >> $LOG
         launch_deploy
     else
-        echo "$(date +%F_%T) x2_deploy: already running -- SKIPPED (not started)" >> $LOG
-        rumble 1.0 120 3 150
+        restart_running     # its planner, watchdog or bridge had died and is back
     fi
 else
     launch_deploy

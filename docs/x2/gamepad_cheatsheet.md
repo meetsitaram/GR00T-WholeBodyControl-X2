@@ -39,9 +39,9 @@ Triangle=Y). A printable map is `gamepad_control_map.html` in this directory.
 - **This branch never uses MC** ([`NO_MC.md`](NO_MC.md)): SONIC starts limp, and ends limp.
 - **Clearing it (toggle):** release A+X, wait **at least 5 s**, then do the
   same full gesture again (chord + pumps through to the damp phase). The
-  bridge logs `E-STOP CLEARED`. **If the robot is held upright it starts to
-  stand up at once** (about 5 s); if not, it stays limp until it is upright
-  (F10 "Fall recovery"). A repeat inside 5 s, or trigger hammering without
+  bridge logs `E-STOP CLEARED`. **Nothing moves: the robot stays limp**
+  until you start SONIC again with the launch gesture (L1+R1+L2+R2 for 3 s,
+  then Y). A repeat inside 5 s, or trigger hammering without
   a fresh chord, is ignored and logged.
 
 ## Clip banks (L2 RELEASED; same chord again = next clip in bank; **L1+R1 = STOP**)
@@ -99,6 +99,10 @@ Print the HTML from a browser in landscape, or the PNG.
 (`x2_voice`). It speaks on the head speaker and commands nothing: start and
 refused start, limp and ready, e-stop / cleared / too early, safety stop,
 standing up, control engaged, clips, speed and crouch. Log: `log/voice.log`.
+Every gamepad action that changes what the robot does is spoken, except
+walking, turning and micro-steps; so are the steps of the start gesture (armed,
+too early, too late, cancelled) and a lost gamepad. Before the first start
+after boot nothing is running that could speak: go by the buzzes.
 `X2_VOICE=0` in the ritual's environment turns it off.
 
 The pad reports the outcome of a start too: **two long buzzes** = SONIC has

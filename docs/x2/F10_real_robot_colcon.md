@@ -220,6 +220,10 @@ Before 2026-09-22 a tilt trip was terminal: the deploy went to SAFE_HOLD
 (pure damping once the down-detect fired) and only a restart brought the
 policy back. The deploy now has a `RECOVER` state:
 
+> With `--start-limp` / `--no-mc` (the gamepad start of this branch) a limp robot does
+> **not** use the gate below: it stays limp until the operator starts SONIC again with the
+> launch gesture, then eases to the stand pose at once. See [`NO_MC.md`](NO_MC.md).
+
 1. **Gate.** In SAFE_HOLD, the IMU must read upright (`gravity_body[z] <
    --recover-upright-cos`, default -0.95, about 18 deg) and the body must be
    quiet (base |angular velocity| < 0.5 rad/s, every joint |qd| < 1.0 rad/s)

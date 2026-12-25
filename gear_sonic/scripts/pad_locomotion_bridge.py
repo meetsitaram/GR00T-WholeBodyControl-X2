@@ -473,7 +473,6 @@ def main() -> int:
     quick_estop = QuickEstop()
     _estop_remind_t = 0.0
     ESTOP_REMIND_S = 4.0            # latched: a light tick this often
-    _four_said = False
     ESTOP_CLEAR_MIN_GAP_S = float(os.environ.get("X2_ESTOP_CLEAR_MIN_GAP_S") or 5.0)
 
     _dbg_prev_btns: set[int] = set()
@@ -501,13 +500,6 @@ def main() -> int:
         quick_fired = quick_estop.tick(_dpad_left, lt, rt, time.monotonic())
         # all-four = start chord: go dead; so is an L2 tap of the one-hand e-stop
         live = deadman_held and not (lb and rb) and not quick_estop.blocks_drive
-        # The pad daemon owns the start ritual; only say that the hold was seen.
-        if lt and rt and lb and rb:
-            if not _four_said:
-                say("Start gesture. Keep holding, then press Y.")
-            _four_said = True
-        elif not (lt or rt or lb or rb):
-            _four_said = False
 
         # ---- Operator E-STOP gesture (design 2026-08-04): rapid L2/R2
         # firing while A and X are HELD, >=3 trigger cycles inside 1 s.
@@ -543,17 +535,17 @@ def main() -> int:
             _gap = time.monotonic() - _estop_damp_sent_t
             if _gap >= ESTOP_CLEAR_MIN_GAP_S:
                 # Second full gesture -> CLEAR. Nothing moves: the deploy
-                # stays limp in SAFE_HOLD until its RECOVER gate sees the
-                # robot held upright and still (F10 "Fall recovery").
+                # stays limp in SAFE_HOLD until the operator starts SONIC
+                # again with the launch gesture (--start-limp).
                 _estop_damp_sent_t = -1.0
                 print("[pad-bridge] !!! E-STOP CLEARED by operator gesture: "
-                      "wire flag lowered -- robot stays limp until held "
-                      "upright (RECOVER) or the stack is restarted",
+                      "wire flag lowered -- robot stays limp until SONIC "
+                      "is started again (launch gesture)",
                       flush=True)
                 send({"intent": "estop", "phase": "clear",
                       "magnitude": "default"})
                 buzz(1.0, 150, count=2, gap_ms=150)     # cleared: two short strong
-                say("Emergency stop cleared. Hold me upright and still, and I will stand up.", 8)
+                say("Emergency stop cleared. I stay limp. Start me again when you are ready.", 8)
             else:
                 print(f"[pad-bridge] E-STOP gesture repeated {_gap:.1f} s "
                       f"after the stop -- ignored (clear needs >= "
@@ -818,6 +810,7 @@ def main() -> int:
                            "motion_key": args.clip_key_dpad_up})
                 clip_cooldown_until = now_c + 2.0
                 buzz(0.7, 200)
+                say("Showcase clip.")
                 print(f"[pad-bridge] DPAD-UP -> {args.clip_key_dpad_up}", flush=True)
             elif lb and rb_b and not prev_rb and not live:
                 # L1+R1 = STOP (moved off B, which is now bank-B-previous)

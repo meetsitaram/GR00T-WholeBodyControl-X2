@@ -2159,6 +2159,9 @@ if [[ "$MODE" != "sim" ]] || [[ "${VLA_MODE:-false}" == "true" ]]; then
         # logs a loud warning -- so this default minimises the takeover
         # snap on the common case (operator just runs ./deploy_x2.sh local).
         STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_stand_default_pose.yaml"
+        # Without MC the robot stands up to SONIC's own pose, not MC's.
+        [[ " ${DEPLOY_EXTRA_ARGS[*]:-} " == *" --start-limp "* ]] \
+            && STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_sonic_stand_pose.yaml"
     fi
     if [[ -f "$STAND_POSE_YAML" ]]; then
         ROS2_ARGS+=("--stand-default-pose" "$STAND_POSE_YAML")

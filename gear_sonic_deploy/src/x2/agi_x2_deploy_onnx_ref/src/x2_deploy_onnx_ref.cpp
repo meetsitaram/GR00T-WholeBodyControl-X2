@@ -289,13 +289,15 @@ struct CliArgs {
   // commanded the legs or waist for start_bus_quiet_s, publish pure damping, and let
   // the RECOVER gate above stand the robot up when it is held upright and still.
   bool        start_limp              = false;
-  // Leaky assist (as x2-perception, on the same robot): the first stand-up after a limp
-  // start, and the one after the operator clears an e-stop, do not wait for "still". The
+  // Once limp again (e-stop, fall, failed stand-up) nothing stiffens the joints until the
+  // operator starts SONIC again: the launch gesture creates this file.
+  std::string start_request_file        = "/dev/shm/x2_sonic_start";
+  // Leaky assist (as x2-perception, on the same robot) for every one of those starts: the
   // joints pull towards the stand pose at once, stiffness rising with progress and time;
   // the policy starts only once the robot is upright and settled there.
   double      assist_ramp_s           = 3.0;   // full stiffness no sooner than this
   double      assist_full_s           = 4.0;   // ... and no later
-  double      assist_timeout_s        = 20.0;  // not standing by then: limp again, wait for the gate
+  double      assist_timeout_s        = 20.0;  // not standing by then: limp again, wait for the next start
   double      start_bus_quiet_s       = 0.3;
   double      start_bus_timeout_s     = 30.0;  // still commanded after this: exit 4, bus untouched
   double      max_target_dev_arm   = -1.0;
@@ -770,6 +772,8 @@ void PrintUsage()
       << "                             stand pose at once (help it up), once the joint bus has\n"
       << "                             been quiet for --start-bus-quiet-s (0.3); exits 4\n"
       << "                             if it is not within --start-bus-timeout-s (30)\n"
+      << "  --start-request-file PATH  --start-limp, limp again after an e-stop or a fall: stand up\n"
+      << "                             only when this file appears (/dev/shm/x2_sonic_start)\n"
       << "  --recover-max-attempts N   recoveries per run before SAFE_HOLD is final (3; <=0 unlimited)\n"
       << "  --ramp-seconds SECONDS     soft-start ramp (default 2.0)\n"
       << "  --max-target-dev RAD       per-joint hard clamp on |target-default|,\n"
@@ -1156,6 +1160,7 @@ CliArgs ParseCli(int argc, char** argv)
     else if (s == "--recover-max-rate")      a.recover_max_rate = std::stod(next("--recover-max-rate"));
     else if (s == "--recover-max-attempts")  a.recover_max_attempts = std::stoi(next("--recover-max-attempts"));
     else if (s == "--start-limp")           a.start_limp = true;
+    else if (s == "--start-request-file")    a.start_request_file = next("--start-request-file");
     else if (s == "--assist-ramp-s")         a.assist_ramp_s = std::stod(next("--assist-ramp-s"));
     else if (s == "--assist-full-s")         a.assist_full_s = std::stod(next("--assist-full-s"));
     else if (s == "--assist-timeout-s")      a.assist_timeout_s = std::stod(next("--assist-timeout-s"));
@@ -2551,6 +2556,8 @@ class X2Deploy {
       watchdog_.ForceTripEstop();
     }
 
+    if (cli_.start_limp && (cur == State::RECOVER || cur == State::CONTROL) && TakeStartRequest())
+      RCLCPP_WARN(node_->get_logger(), "START IGNORED: not limp");
     switch (cur) {
       case State::STANDBY: {
         // Touch the ready sentinel exactly once on the first STANDBY tick
@@ -2855,9 +2862,16 @@ class X2Deploy {
             //   * this run has already used its recovery attempts.
             const bool estop_on_wire = (zmq_pose_source_ != nullptr)
                                        && zmq_pose_source_->EstopRequested();
-            const bool attempts_left = (cli_.recover_max_attempts <= 0)
+            // Limp again after --start-limp: only the operator's start gets it up, as often as asked.
+            const bool needs_start = cli_.start_limp && safe_hold_damped_ && recover_count_ >= 0;
+            const bool requested   = cli_.start_limp && TakeStartRequest();   // taken even if useless: it must not fire later
+            const bool started     = needs_start && requested;
+            if (requested && !needs_start) RCLCPP_WARN(node_->get_logger(), "START IGNORED: not limp");
+            if (started && (estop_on_wire || !fresh || !aimdk_io_->AllStateFresh(0.5)))
+              RCLCPP_WARN(node_->get_logger(), "START IGNORED: %s",
+                          estop_on_wire ? "the e-stop is still set, release it first" : "robot state is stale");
+            const bool attempts_left = needs_start || (cli_.recover_max_attempts <= 0)
                                        || (recover_count_ < cli_.recover_max_attempts);
-            if (estop_on_wire && safe_hold_damped_) assist_after_clear_ = true;
             if (cli_.safe_hold_recover && fresh && (estop_on_wire || !attempts_left)) {
               if (!recover_blocked_logged_) {
                 recover_blocked_logged_ = true;
@@ -2883,8 +2897,14 @@ class X2Deploy {
               if (recover_blocked_logged_) {
                 recover_blocked_logged_ = false;
                 RCLCPP_WARN(node_->get_logger(),
-                            "SAFE_HOLD: operator E-STOP cleared on the pose wire -> "
-                            "RECOVER gate free (hold the robot upright and still)");
+                            "SAFE_HOLD: operator E-STOP cleared on the pose wire -> %s",
+                            needs_start ? "still limp, waiting for the operator to start SONIC"
+                                        : "RECOVER gate free (hold the robot upright and still)");
+              }
+              // The first start needs no second request: the launch gesture was it.
+              if (cli_.start_limp && safe_hold_damped_) {
+                if (recover_count_ < 0 || started) EnterAssist(now, rs);
+                return;
               }
               const auto g_rc = body_frame_gravity_from_quat_wxyz(rs.base_quat_wxyz);
               const double w_rc = std::sqrt(rs.base_ang_vel[0] * rs.base_ang_vel[0]
@@ -2894,12 +2914,6 @@ class X2Deploy {
               for (std::size_t i = 0; i < NUM_DOFS; ++i)
                 qd_rc = std::max(qd_rc, std::abs(rs.joint_vel_mj[i]));
               const bool upright_rc = g_rc[2] < cli_.recover_upright_cos;
-              // Start: from any angle. After an e-stop the operator cleared: once it is upright.
-              if (cli_.start_limp && safe_hold_damped_
-                  && (recover_count_ < 0 || (assist_after_clear_ && upright_rc))) {
-                EnterAssist(now, rs);
-                return;
-              }
               const bool quiet_rc   = (w_rc < cli_.recover_max_base_angvel)
                                       && (qd_rc < cli_.recover_max_joint_vel);
               if (upright_rc && quiet_rc) {
@@ -4226,6 +4240,13 @@ class X2Deploy {
   // SAFE_HOLD -> RECOVER: snapshot the measured pose and the LATCHED gains
   // (pure damping, or the stand-pose hold profile) as the ramp start, size
   // phase B by the largest joint travel to the stand pose, and go.
+  // The operator's launch gesture while this node already runs. Consumed on sight.
+  bool TakeStartRequest() {
+    if (!std::ifstream(cli_.start_request_file).good()) return false;
+    std::remove(cli_.start_request_file.c_str());
+    return true;
+  }
+
   void EnterAssist(double now, const RobotState& rs) {
     EnterRecover(now, rs, true);
   }
@@ -4234,7 +4255,6 @@ class X2Deploy {
     recover_start_pos_ = rs.joint_pos_mj;
     assist_              = assist;
     assist_was_upright_  = false;
-    assist_after_clear_  = false;
     assist_done_since_s_ = -1.0;
     {
       std::lock_guard<std::mutex> lk(latest_cmd_mutex_);
@@ -4270,6 +4290,7 @@ class X2Deploy {
   // command they got, which is how the robot froze on 2026-12-24).
   void EnterLimpStart()
   {
+    std::remove(cli_.start_request_file.c_str());   // left over from an earlier run
     LatchPureDamping("limp_start");
     safe_hold_damped_ = true;
     recover_count_    = -1;       // the first stand-up is the start, not a recovery
@@ -4546,7 +4567,6 @@ class X2Deploy {
   int                               recover_count_ = 0;
   bool                              assist_ = false;               // this stand-up is the leaky assist
   bool                              assist_was_upright_ = false;
-  bool                              assist_after_clear_ = false;   // limp because of an e-stop
   double                            assist_err0_ = 1.0;
   double                            assist_done_since_s_ = -1.0;
   bool                              recover_blocked_logged_ = false;

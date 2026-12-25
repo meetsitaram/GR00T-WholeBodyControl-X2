@@ -19,8 +19,13 @@
 3. Two long buzzes: SONIC has the robot. It is limp for a moment, then **at once** starts
    to ease to the stand pose, from any angle, getting stiffer over 3 to 4 s. Help it up.
 4. Once it is upright and settled, about 5 s after going limp, the policy takes over.
-   Let go then. If it is not standing within 20 s it goes limp again; hold it upright and
-   still for 2 s to try again.
+   Let go then. If it is not standing within 20 s it goes limp again.
+
+**Once it is limp again (e-stop, fall, failed stand-up) it stays limp until you start it
+again**: release the e-stop if you used it, then do the same launch gesture. Holding it
+upright is not enough. A gesture while the e-stop is still set, or while SONIC is standing,
+is refused (three short buzzes) and forgotten. The stand pose is SONIC's own
+(`configs/x2_sonic_stand_pose.yaml`), not MC's.
 
 Three short buzzes: refused. If MC does not stop within 30 s, SONIC exits without
 sending a single command and MC keeps the robot.
@@ -29,8 +34,7 @@ sending a single command and MC keeps the robot.
 
 It works while limp, during the stand-up and while the policy runs. It needs the planner:
 until pose frames arrive, SONIC stays limp and does not stand up. **Clearing an e-stop
-while the robot is held upright makes it stand up at once** (about 5 s); if it is not
-upright it stays limp until it is. Before SONIC has the
+moves nothing**: the robot stays limp until the next launch gesture. Before SONIC has the
 robot (the first seconds of the start), the pad e-stop does nothing.
 
 ## Why
