@@ -39,7 +39,7 @@ RITUAL = [
     (r"x2_deploy: still starting", "Still starting. Wait.", WARN),
     (r"GATE FAILED", "Start refused. No motion stream from the planner.", WARN),
     (r"GATE PASSED", "Checks passed.", INFO),
-    (r"x2_deploy: already running", "Already running, and not limp.", WARN),
+    (r"x2_deploy: already running", "Already running, and not in damping mode.", WARN),
     (r"DEPLOY REFUSED", "Start refused. Check the log.", WARN),
     (r"DEPLOY TIMEOUT", "No answer from the controller. Check the log.", WARN),
     (r"pc2_kplanner: EXITED", "Warning. The planner stopped.", SAFETY),
@@ -48,19 +48,19 @@ RITUAL = [
 ]
 DEPLOY = [
     # RECOVER / SAFE_HOLD lines first: "RECOVER aborted ... -> SAFE_HOLD" must not read as a fresh trip.
-    (r"RECOVER aborted", "Stand up stopped. Going limp. Hold me.", SAFETY),
+    (r"RECOVER aborted", "Stand up stopped. Going into damping mode. Hold me.", SAFETY),
     (r"RECOVER complete", "Standing. Control engaged.", WARN),
     (r"SAFE_HOLD -> RECOVER \(attempt", "Standing up. Keep holding me.", WARN),
     (r"RECOVER blocked \(recovery attempts", "No stand up attempts left. Restart needed.", WARN),
     (r"RECOVER blocked", None, 0),                      # the pad bridge says how to clear
     (r"robot reads upright", "Upright. Hold me still.", WARN),
-    (r"operator E-STOP on pose wire", "Limp. Hold me.", SAFETY),
+    (r"operator E-STOP on pose wire", "Damping mode. Hold me.", SAFETY),
     (r"\[mc-em\].*stop-app mc also failed|/json/stop_app failed", "Start refused. The robot controller did not stop.", WARN),
-    (r"START IGNORED: not limp", "Already standing. Start ignored.", WARN),
-    (r"START IGNORED: robot state", "No sensor data. I stay limp.", SAFETY),
+    (r"START IGNORED: not in damping mode", "Already standing. Start ignored.", WARN),
+    (r"START IGNORED: robot state", "No sensor data. I stay in damping mode.", SAFETY),
     (r"START IGNORED: the e-stop", "Release the emergency stop first.", SAFETY),
-    (r"LIMP START REFUSED", "Start refused. The robot controller did not stop.", SAFETY),
-    (r"LIMP START: SONIC has the robot", "I am limp.", SAFETY),
+    (r"DAMPING START REFUSED", "Start refused. The robot controller did not stop.", SAFETY),
+    (r"DAMPING START: SONIC has the robot", "Damping mode.", SAFETY),
     (r"ANOTHER CONTROLLER is commanding", "Warning. Another controller is running.", SAFETY),
     (r"\[handoff\].*stopping MC", "Taking over now. Hold me.", WARN),
     (r"bus check WARNING", "Warning. The robot controller may still be running.", SAFETY),
@@ -68,7 +68,7 @@ DEPLOY = [
     (r"Autostart elapsed.*-> CONTROL", "Control engaged.", WARN),
     (r"SAFE_IDLE -> CONTROL", "Motion stream back.", INFO),
     (r"CONTROL -> SAFE_IDLE", "Motion stream lost. Holding still.", WARN),
-    (r"state stale 3 consecutive", "Sensors lost. Going limp. Hold me.", SAFETY),
+    (r"state stale 3 consecutive", "Sensors lost. Going into damping mode. Hold me.", SAFETY),
     (r"operator E-STOP \(wire flag\)", None, 0),        # said above
     (r"-> SAFE_HOLD\s*$", "Safety stop. Hold me.", SAFETY),
     (r"cmd exited with status=0", "Control stopped.", WARN),
@@ -76,9 +76,10 @@ DEPLOY = [
 ]
 LOGS = (("ritual_fired.log", RITUAL), ("deploy_pane.log", DEPLOY))
 # the same text again within this many seconds is dropped
-REPEAT_S = {"Upright. Hold me still.": 6.0, "Limp. Hold me.": 6.0}
+REPEAT_S = {"Upright. Hold me still.": 6.0, "Damping mode. Hold me.": 6.0}
 REPEAT_DEFAULT_S = 2.0
 SAY_S_PER_WORD, SAY_GAP_S = 0.45, 0.7     # robot TTS pace + pause between notes
+MIN_SAY_S = 1.2                            # a note is heard at least this long before the next one cuts in
 STALE_S = 8.0                              # an info note still queued after this long is dropped; warnings are kept
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -105,8 +106,9 @@ class Speaker:
         self.last[text] = now
         print(f"{time.strftime('%H:%M:%S')} say [{prio}] {text}", flush=True)
         with self.cv:
-            if prio >= SAFETY:                  # said now, ahead of older notes; other safety notes are kept
-                self.q[:] = [x for x in self.q if x[1] >= SAFETY]
+            # Late notes mislead: only the newest one waits (2026-12-25: "I am limp" was said while the
+            # robot already stood). An ordinary note does not push out a waiting safety note.
+            self.q[:] = [x for x in self.q if x[1] >= SAFETY > prio]
             self.q.append((text, prio, now))
             self.cv.notify()
 
@@ -127,12 +129,11 @@ class Speaker:
     def _play(self, text: str, prio: int) -> None:
         if self.backend == "pc":
             p = subprocess.Popen(["spd-say", "--wait", "--", text])
-            t_end = time.monotonic() + 10.0
-            while p.poll() is None and time.monotonic() < t_end:
-                with self.cv:
-                    if prio < SAFETY and self.q and self.q[0][1] >= SAFETY:
-                        subprocess.run(["spd-say", "--cancel"], check=False)
-                        return
+            t0 = time.monotonic()
+            while p.poll() is None and time.monotonic() < t0 + 10.0:
+                if self._newer(t0, prio):
+                    subprocess.run(["spd-say", "--cancel"], check=False)
+                    return
                 time.sleep(0.05)
             return
         if self.backend != "tts":
@@ -152,19 +153,28 @@ class Speaker:
         def done(f, t=text):
             try:
                 ok = f.result().tts_resp.is_success
-                print(f"  tts {'ok' if ok else 'FAILED'}: {t}", flush=True)
+                print(f"{time.strftime('%H:%M:%S')}  tts {'ok' if ok else 'FAILED'}: {t}", flush=True)
             except Exception as e:              # noqa: BLE001
                 print(f"  tts FAILED: {t} ({e!r})", flush=True)
 
         self.cli.call_async(r).add_done_callback(done)
-        # every note interrupts, so wait until this one is said. A safety note does not wait for the rest of an
-        # ordinary one: it interrupts it.
-        t_end = time.monotonic() + SAY_S_PER_WORD * len(text.split()) + SAY_GAP_S
-        while time.monotonic() < t_end:
-            with self.cv:
-                if prio < SAFETY and self.q and self.q[0][1] >= SAFETY:
-                    return
+        # a new note interrupts this one on the robot, so wait until it is said or has been overtaken
+        t0 = time.monotonic()
+        while time.monotonic() < t0 + SAY_S_PER_WORD * len(text.split()) + SAY_GAP_S:
+            if self._newer(t0, prio):
+                return
             time.sleep(0.05)
+
+    def _newer(self, t0: float, prio: int) -> bool:
+        """A waiting note takes over: a safety note over an ordinary one at once, else once the
+        current one had MIN_SAY_S to be understood. Ordinary notes let a safety note finish."""
+        with self.cv:
+            if not self.q:
+                return False
+            new = self.q[0][1]
+        if new >= SAFETY > prio:
+            return True
+        return (new >= SAFETY or prio < SAFETY) and time.monotonic() - t0 > MIN_SAY_S
 
 
 def match(rules, line: str):

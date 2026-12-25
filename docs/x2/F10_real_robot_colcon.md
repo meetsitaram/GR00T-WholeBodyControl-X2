@@ -161,7 +161,7 @@ Other knobs there: `X2_RITUAL_TUNING`, `X2_ANCHOR_ORI_MODE`, `X2_PLANT`,
 chain: watchdog first (must own :5558) -> `pc2_kplanner_onnx.py` (streams the
 idle anchor, `--cmd-bind`) -> **pose-stream gate** (SUB :5558 must deliver
 frames, 12 s) -> `x2_pc2/start_x2_deploy_ritual.sh` (deploy with `--no-mc`: MC is
-told to stop, SONIC starts **limp** and stands up when held, see
+told to stop, SONIC starts **in damping mode** and stands up when held, see
 [`NO_MC.md`](NO_MC.md)) -> pad bridge. The pad ritual
 (hold L1+L2+R1+R2 3 s, then Y) fires it. `ENABLE_SCAN_GUARD=0` is the shipped
 default in both ritual scripts: the lidar obstacle guard (the lumi and
@@ -197,7 +197,7 @@ publishes poses to the watchdog.
 ./gear_sonic_deploy/scripts/x2_pc2_daemons.sh stop --pc2-host <PC2_IP>
 ```
 
-SIGINTs the deploy. **After a gamepad start (`--no-mc`) the robot goes limp: hold it
+SIGINTs the deploy. **After a gamepad start (`--no-mc`) the robot goes into damping mode: hold it
 first.** After a start without `--no-mc`, `deploy_x2.sh` runs RAMP_OUT -> HOLD_FOR_MC ->
 MC restart. **Never `tmux kill-session` a live deploy on a standing robot**
 (instant torque drop). On the pad, **A+X** + trigger pumps is the e-stop
@@ -220,8 +220,8 @@ Before 2026-09-22 a tilt trip was terminal: the deploy went to SAFE_HOLD
 (pure damping once the down-detect fired) and only a restart brought the
 policy back. The deploy now has a `RECOVER` state:
 
-> With `--start-limp` / `--no-mc` (the gamepad start of this branch) a limp robot does
-> **not** use the gate below: it stays limp until the operator starts SONIC again with the
+> With `--start-damped` / `--no-mc` (the gamepad start of this branch) a damped robot does
+> **not** use the gate below: it stays in damping mode until the operator starts SONIC again with the
 > launch gesture, then eases to the stand pose at once. See [`NO_MC.md`](NO_MC.md).
 
 1. **Gate.** In SAFE_HOLD, the IMU must read upright (`gravity_body[z] <
@@ -263,7 +263,7 @@ policy back. The deploy now has a `RECOVER` state:
 upright and hold it still with the feet on the ground and the knees bent.
 After 2 s the joints stiffen (1.5 s), then the legs straighten slowly (4 s or
 more). Keep supporting until it is standing and the policy is in control,
-then let go. If it tilts while rising it goes limp again at once. The robot
+then let go. If it tilts while rising it goes into damping mode again at once. The robot
 says each step ("Upright. Hold me still.", "Standing up. Keep holding me.",
 "Standing. Control engaged."): `x2_voice.py` follows the deploy pane's log.
 

@@ -177,8 +177,8 @@ fi
 if [ $LAUNCHED = 1 ]; then
 ( PL=/home/run/gear-sonic/log/deploy_pane.log
   for _ in $(seq 1 240); do
-    if grep -q "LIMP START: SONIC has the robot" $PL 2>/dev/null; then
-      echo "$(date +%F_%T) LIVE: SONIC has the robot, limp" >> $LOG; rumble 1.0 400 2 250; wait; exit 0
+    if grep -q "DAMPING START: SONIC has the robot" $PL 2>/dev/null; then
+      echo "$(date +%F_%T) LIVE: SONIC has the robot, in damping mode" >> $LOG; rumble 1.0 400 2 250; wait; exit 0
     fi
     if grep -q "cmd exited with status=" $PL 2>/dev/null; then
       echo "$(date +%F_%T) DEPLOY REFUSED: exited before the handoff" >> $LOG; rumble 1.0 120 3 150; wait; exit 0

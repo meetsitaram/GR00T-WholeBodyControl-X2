@@ -285,19 +285,21 @@ struct CliArgs {
   double      recover_standup_s       = 4.0;
   double      recover_max_rate        = 0.4;   // rad/s of the fastest joint
   int         recover_max_attempts    = 3;     // per run; <=0 = unlimited
-  // LIMP START (2026-12-24): never needs MC to hold the robot. Once nobody else has
+  // DAMPING START (2026-12-24): never needs MC to hold the robot. Once nobody else has
   // commanded the legs or waist for start_bus_quiet_s, publish pure damping, and let
   // the RECOVER gate above stand the robot up when it is held upright and still.
-  bool        start_limp              = false;
-  // Once limp again (e-stop, fall, failed stand-up) nothing stiffens the joints until the
+  bool        start_damped              = false;
+  // Once in damping mode again (e-stop, fall, failed stand-up) nothing stiffens the joints until the
   // operator starts SONIC again: the launch gesture creates this file.
   std::string start_request_file        = "/dev/shm/x2_sonic_start";
   // Leaky assist (as x2-perception, on the same robot) for every one of those starts: the
   // joints pull towards the stand pose at once, stiffness rising with progress and time;
   // the policy starts only once the robot is upright and settled there.
-  double      assist_ramp_s           = 3.0;   // full stiffness no sooner than this
-  double      assist_full_s           = 4.0;   // ... and no later
-  double      assist_timeout_s        = 20.0;  // not standing by then: limp again, wait for the next start
+  double      assist_ramp_s           = 3.0;   // stiffness from 5 % to full over this
+  double      assist_max_rate         = 0.5;   // rad/s, peak target speed of the joint that travels furthest
+  double      assist_min_s            = 3.0;   // ... and the target never gets there sooner than this
+  double      assist_max_lag          = 0.35;  // rad: the target waits for a joint this far behind
+  double      assist_timeout_s        = 20.0;  // not standing by then: in damping mode again, wait for the next start
   double      start_bus_quiet_s       = 0.3;
   double      start_bus_timeout_s     = 30.0;  // still commanded after this: exit 4, bus untouched
   double      max_target_dev_arm   = -1.0;
@@ -765,14 +767,15 @@ void PrintUsage()
       << "  --recover-stiffen-s SEC    phase A: gains damping -> deploy in place (1.5)\n"
       << "  --recover-standup-s SEC    phase B: minimum stand-up duration (4.0)\n"
       << "  --recover-max-rate RAD_S   phase B: cap on the fastest joint (0.4)\n"
-      << "  --assist-ramp-s SEC        --start-limp stand-up: full stiffness no sooner (3.0)\n"
-      << "  --assist-full-s SEC        ... and no later than this (4.0)\n"
-      << "  --assist-timeout-s SEC     ... not standing by then: limp again (20)\n"
-      << "  --start-limp              start in pure damping (no MC needed) and ease to the\n"
+      << "  --assist-ramp-s SEC        --start-damped stand-up: stiffness rises to full over this (3.0)\n"
+      << "  --assist-max-rate RAD_S    ... peak speed of the furthest joint (0.5)\n"
+      << "  --assist-min-s SEC         ... never faster than this in total (3.0)\n"
+      << "  --assist-timeout-s SEC     ... not standing by then: in damping mode again (20)\n"
+      << "  --start-damped              start in pure damping (no MC needed) and ease to the\n"
       << "                             stand pose at once (help it up), once the joint bus has\n"
       << "                             been quiet for --start-bus-quiet-s (0.3); exits 4\n"
       << "                             if it is not within --start-bus-timeout-s (30)\n"
-      << "  --start-request-file PATH  --start-limp, limp again after an e-stop or a fall: stand up\n"
+      << "  --start-request-file PATH  --start-damped, in damping mode again after an e-stop or a fall: stand up\n"
       << "                             only when this file appears (/dev/shm/x2_sonic_start)\n"
       << "  --recover-max-attempts N   recoveries per run before SAFE_HOLD is final (3; <=0 unlimited)\n"
       << "  --ramp-seconds SECONDS     soft-start ramp (default 2.0)\n"
@@ -1159,10 +1162,11 @@ CliArgs ParseCli(int argc, char** argv)
     else if (s == "--recover-standup-s")     a.recover_standup_s = std::stod(next("--recover-standup-s"));
     else if (s == "--recover-max-rate")      a.recover_max_rate = std::stod(next("--recover-max-rate"));
     else if (s == "--recover-max-attempts")  a.recover_max_attempts = std::stoi(next("--recover-max-attempts"));
-    else if (s == "--start-limp")           a.start_limp = true;
+    else if (s == "--start-damped")           a.start_damped = true;
     else if (s == "--start-request-file")    a.start_request_file = next("--start-request-file");
     else if (s == "--assist-ramp-s")         a.assist_ramp_s = std::stod(next("--assist-ramp-s"));
-    else if (s == "--assist-full-s")         a.assist_full_s = std::stod(next("--assist-full-s"));
+    else if (s == "--assist-max-rate")       a.assist_max_rate = std::stod(next("--assist-max-rate"));
+    else if (s == "--assist-min-s")          a.assist_min_s = std::stod(next("--assist-min-s"));
     else if (s == "--assist-timeout-s")      a.assist_timeout_s = std::stod(next("--assist-timeout-s"));
     else if (s == "--start-bus-quiet-s")    a.start_bus_quiet_s = std::stod(next("--start-bus-quiet-s"));
     else if (s == "--start-bus-timeout-s")  a.start_bus_timeout_s = std::stod(next("--start-bus-timeout-s"));
@@ -2157,12 +2161,12 @@ class X2Deploy {
                   "<= 0). RAMP_OUT will exit the process; the bus will be "
                   "silent until bash POSTs start_app.");
     }
-    if (cli_.start_limp) {
+    if (cli_.start_damped) {
       if (cli_.hold_for_mc_timeout_s <= 0.0) InitMcTakeoverDetectors();
       node_->get_node_base_interface()->get_context()->add_pre_shutdown_callback(
           [this]() { DampOnShutdown(); });
       RCLCPP_WARN(node_->get_logger(),
-                  "NO-MC MODE: starts limp, stands up when held upright and still, ends limp. "
+                  "NO-MC MODE: starts in damping mode, stands up when held upright and still, ends in damping mode. "
                   "MC is never brought back.");
     }
     if (!cli_.hold_for_mc_sentinel.empty()) {
@@ -2556,8 +2560,8 @@ class X2Deploy {
       watchdog_.ForceTripEstop();
     }
 
-    if (cli_.start_limp && (cur == State::RECOVER || cur == State::CONTROL) && TakeStartRequest())
-      RCLCPP_WARN(node_->get_logger(), "START IGNORED: not limp");
+    if (cli_.start_damped && (cur == State::RECOVER || cur == State::CONTROL) && TakeStartRequest())
+      RCLCPP_WARN(node_->get_logger(), "START IGNORED: not in damping mode");
     switch (cur) {
       case State::STANDBY: {
         // Touch the ready sentinel exactly once on the first STANDBY tick
@@ -2590,17 +2594,17 @@ class X2Deploy {
         // portable existence check; no allocations on the steady-state
         // miss path.
         std::ifstream probe(cli_.start_trigger_sentinel);
-        if (probe.good() && cli_.start_limp) {
+        if (probe.good() && cli_.start_damped) {
           if (start_trigger_s_ < 0.0) {
             start_trigger_s_ = now;
-            RCLCPP_WARN(node_->get_logger(), "LIMP START: waiting for the joint bus to go quiet (%.1f s)",
+            RCLCPP_WARN(node_->get_logger(), "DAMPING START: waiting for the joint bus to go quiet (%.1f s)",
                         cli_.start_bus_quiet_s);
           }
           const double heard = last_foreign_cmd_s_.load(std::memory_order_acquire);
           if (now - std::max(start_trigger_s_, heard) < cli_.start_bus_quiet_s) {
             if (now - start_trigger_s_ > cli_.start_bus_timeout_s) {
               RCLCPP_FATAL(node_->get_logger(),
-                           "LIMP START REFUSED: another controller still commands the joints after %.0f s. "
+                           "DAMPING START REFUSED: another controller still commands the joints after %.0f s. "
                            "Nothing was published; that controller keeps the robot.", cli_.start_bus_timeout_s);
               g_exit_code.store(4);
               std::remove(cli_.start_trigger_sentinel.c_str());
@@ -2609,7 +2613,7 @@ class X2Deploy {
             return;
           }
           std::remove(cli_.start_trigger_sentinel.c_str());
-          EnterLimpStart();
+          EnterDampedStart();
           return;
         }
         if (probe.good()) {
@@ -2625,8 +2629,8 @@ class X2Deploy {
         return;
       }
       case State::INIT: {
-        if (cli_.start_limp) {   // no trigger configured (sim): nothing else owns the bus
-          if (aimdk_io_->AllStateFresh(0.5)) EnterLimpStart();
+        if (cli_.start_damped) {   // no trigger configured (sim): nothing else owns the bus
+          if (aimdk_io_->AllStateFresh(0.5)) EnterDampedStart();
           return;
         }
         if (aimdk_io_->AllStateFresh(0.5)) {
@@ -2734,10 +2738,10 @@ class X2Deploy {
         return;
       }
           case State::SAFE_HOLD: {
-            // LIMP START: the planner stays silent until it sees x2_debug, and the pad
+            // DAMPING START: the planner stays silent until it sees x2_debug, and the pad
             // e-stop travels on its pose frames. Publish here so both are live BEFORE
             // the stand-up instead of only once the policy runs.
-            if (cli_.start_limp && zmq_debug_pub_ && fresh) {
+            if (cli_.start_damped && zmq_debug_pub_ && fresh) {
               SafeCommand held;
               {
                 std::lock_guard<std::mutex> lk(latest_cmd_mutex_);
@@ -2862,11 +2866,11 @@ class X2Deploy {
             //   * this run has already used its recovery attempts.
             const bool estop_on_wire = (zmq_pose_source_ != nullptr)
                                        && zmq_pose_source_->EstopRequested();
-            // Limp again after --start-limp: only the operator's start gets it up, as often as asked.
-            const bool needs_start = cli_.start_limp && safe_hold_damped_ && recover_count_ >= 0;
-            const bool requested   = cli_.start_limp && TakeStartRequest();   // taken even if useless: it must not fire later
+            // In damping mode again after --start-damped: only the operator's start gets it up, as often as asked.
+            const bool needs_start = cli_.start_damped && safe_hold_damped_ && recover_count_ >= 0;
+            const bool requested   = cli_.start_damped && TakeStartRequest();   // taken even if useless: it must not fire later
             const bool started     = needs_start && requested;
-            if (requested && !needs_start) RCLCPP_WARN(node_->get_logger(), "START IGNORED: not limp");
+            if (requested && !needs_start) RCLCPP_WARN(node_->get_logger(), "START IGNORED: not in damping mode");
             if (started && (estop_on_wire || !fresh || !aimdk_io_->AllStateFresh(0.5)))
               RCLCPP_WARN(node_->get_logger(), "START IGNORED: %s",
                           estop_on_wire ? "the e-stop is still set, release it first" : "robot state is stale");
@@ -2888,21 +2892,21 @@ class X2Deploy {
               RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
                                    "SAFE_HOLD: robot state is stale (%s) -- no stand-up",
                                    aimdk_io_->StateAgeReport().c_str());
-            } else if (cli_.start_limp && recover_count_ < 0 && zmq_pose_source_ != nullptr
+            } else if (cli_.start_damped && recover_count_ < 0 && zmq_pose_source_ != nullptr
                        && zmq_pose_source_->LastReceivedMonotonicS() <= 0.0) {
               recover_upright_since_s_ = -1.0;   // no pose wire yet = no pad e-stop yet
               RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-                                   "LIMP START: no pose frames yet, so no pad e-stop -- not standing up");
+                                   "DAMPING START: no pose frames yet, so no pad e-stop -- not standing up");
             } else if (cli_.safe_hold_recover && fresh) {
               if (recover_blocked_logged_) {
                 recover_blocked_logged_ = false;
                 RCLCPP_WARN(node_->get_logger(),
                             "SAFE_HOLD: operator E-STOP cleared on the pose wire -> %s",
-                            needs_start ? "still limp, waiting for the operator to start SONIC"
+                            needs_start ? "still in damping mode, waiting for the operator to start SONIC"
                                         : "RECOVER gate free (hold the robot upright and still)");
               }
               // The first start needs no second request: the launch gesture was it.
-              if (cli_.start_limp && safe_hold_damped_) {
+              if (cli_.start_damped && safe_hold_damped_) {
                 if (recover_count_ < 0 || started) EnterAssist(now, rs);
                 return;
               }
@@ -2988,24 +2992,35 @@ class X2Deploy {
         bool   standing = pl >= 1.0;
         double share    = pa;
         if (assist_) {
-          double err = 0.0, qd = 0.0;
+          // The TARGET travels slowly from the measured pose to the stand pose. (Robot, 2026-12-25:
+          // with the stand pose as target from the first tick, the rising stiffness threw the knees
+          // through 1 rad in 0.4 s, at 2.8 rad/s.) It waits while a joint cannot follow, so a freed
+          // leg never has a distant target to jump to.
+          const double dt   = std::clamp(now - assist_last_s_, 0.0, 0.1);
+          assist_last_s_    = now;
+          const double ease = 0.5 - 0.5 * std::cos(assist_prog_ * 3.14159265358979323846);
+          double lag = 0.0, err = 0.0, qd = 0.0;
           for (std::size_t i = 0; i < NUM_DOFS; ++i) {
+            sc.target_pos_mj[i] = recover_start_pos_[i] + ease * (stand_pose_target_[i] - recover_start_pos_[i]);
+            lag = std::max(lag, std::abs(sc.target_pos_mj[i] - rs.joint_pos_mj[i]));
             err = std::max(err, std::abs(stand_pose_target_[i] - rs.joint_pos_mj[i]));
             qd  = std::max(qd, std::abs(rs.joint_vel_mj[i]));
           }
           constexpr double kMin = 0.05, kTiltedMax = 0.5, kTiltedCos = -0.5;   // tilted = past 60 deg
-          const double prog = 1.0 - std::min(err / assist_err0_, 1.0);
-          double a = std::min(std::max(kMin + (1.0 - kMin) * prog, t / std::max(cli_.assist_full_s, 1e-3)),
-                              std::max(kMin, t / std::max(cli_.assist_ramp_s, 1e-3)));
-          a = std::clamp(a, 0.0, (g_rv[2] > kTiltedCos) ? kTiltedMax : 1.0);
-          // At the pose, or as close as stiffness alone gets it, and settled for 0.5 s.
-          const bool there = a > 0.99 && g_rv[2] < cli_.recover_upright_cos && (err < 0.08 || qd < 0.05);
+          if (lag < cli_.assist_max_lag) assist_prog_ = std::min(1.0, assist_prog_ + dt / assist_travel_s_);
+          double a = std::clamp(t / std::max(cli_.assist_ramp_s, 1e-3), kMin,
+                                (g_rv[2] > kTiltedCos) ? kTiltedMax : 1.0);
+          // At the pose and about still for 0.5 s. A robot in someone's hands is never quite still:
+          // 0.05 rad/s kept it waiting 8 s longer than needed.
+          const double w = std::sqrt(rs.base_ang_vel[0] * rs.base_ang_vel[0] + rs.base_ang_vel[1] * rs.base_ang_vel[1]
+                                     + rs.base_ang_vel[2] * rs.base_ang_vel[2]);
+          const bool there = assist_prog_ >= 1.0 && a > 0.99 && g_rv[2] < cli_.recover_upright_cos
+                             && err < 0.25 && qd < 0.3 && w < cli_.recover_max_base_angvel;
           if (!there) assist_done_since_s_ = -1.0;
           else if (assist_done_since_s_ < 0.0) assist_done_since_s_ = now;
           standing = there && (now - assist_done_since_s_ >= 0.5);
           share    = a;
           for (std::size_t i = 0; i < NUM_DOFS; ++i) {
-            sc.target_pos_mj[i] = stand_pose_target_[i];
             sc.stiffness_mj[i]  = cli_.dry_run ? 0.0 : a * kps_scaled_[i];
             sc.damping_mj[i]    = cli_.dry_run ? 0.0 : ((1.0 - a) * recover_kd_start_[i] + a * kds_scaled_[i]);
           }
@@ -4269,12 +4284,15 @@ class X2Deploy {
     recover_entry_s_         = now;
     recover_upright_since_s_ = -1.0;
     ++recover_count_;
-    assist_err0_ = std::max(max_delta, 1e-3);
+    // half-cosine: its peak speed is pi/2 times the mean
+    assist_travel_s_ = std::max(cli_.assist_min_s, 1.5708 * max_delta / std::max(cli_.assist_max_rate, 1e-3));
+    assist_prog_     = 0.0;
+    assist_last_s_   = now;
     if (assist) {
       RCLCPP_WARN(node_->get_logger(),
                   "SAFE_HOLD -> RECOVER (attempt #%d): easing to the stand pose (largest joint travel %.2f rad), "
-                  "full stiffness after %.1f-%.1f s. Help it up; the policy starts once it stands.",
-                  recover_count_, max_delta, cli_.assist_ramp_s, cli_.assist_full_s);
+                  "over %.1f s. Help it up; the policy starts once it stands.",
+                  recover_count_, max_delta, assist_travel_s_);
     } else RCLCPP_WARN(node_->get_logger(),
                 "SAFE_HOLD -> RECOVER (attempt #%d): upright and quiet for %.1f s. Phase A stiffens in "
                 "place over %.1f s, phase B rises to the stand pose over %.1f s (largest joint travel "
@@ -4285,18 +4303,17 @@ class X2Deploy {
     state_.store(State::RECOVER);
   }
 
-  // Nothing else drives the joints: take them limp. Damping needs no measured
+  // Nothing else drives the joints: put them in damping mode. Damping needs no measured
   // pose, so it does not wait for robot state (the motors keep executing the last
   // command they got, which is how the robot froze on 2026-12-24).
-  void EnterLimpStart()
+  void EnterDampedStart()
   {
     std::remove(cli_.start_request_file.c_str());   // left over from an earlier run
-    LatchPureDamping("limp_start");
+    LatchPureDamping("damped_start");
     safe_hold_damped_ = true;
     recover_count_    = -1;       // the first stand-up is the start, not a recovery
     RCLCPP_WARN(node_->get_logger(),
-                "LIMP START: SONIC has the robot, limp. Hold it: it eases to its stand pose over about %.0f s.",
-                cli_.assist_full_s);
+                "DAMPING START: SONIC has the robot, in damping mode. Hold it: it eases slowly to its stand pose.");
     state_.store(State::SAFE_HOLD);
   }
 
@@ -4321,13 +4338,13 @@ class X2Deploy {
 
   void WarnIfForeignCommands(double now)
   {
-    if (!cli_.start_limp) return;
+    if (!cli_.start_damped) return;
     if (now - last_foreign_cmd_s_.load(std::memory_order_acquire) < 0.2)
       RCLCPP_FATAL_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
                             "ANOTHER CONTROLLER is commanding the joints as well (MC restarted?)");
   }
 
-  // Leaving the bus silent leaves the motors rigid on our last command. End limp.
+  // Leaving the bus silent leaves the motors rigid on our last command. End in damping mode.
   void DampOnShutdown()
   {
     const State cur = state_.load();
@@ -4466,7 +4483,7 @@ class X2Deploy {
   // -------------------------------------------------------------------------
   rclcpp::Node::SharedPtr node_;
   CliArgs                 cli_;
-  double                  start_trigger_s_ = -1.0;     // limp start: when the trigger was seen
+  double                  start_trigger_s_ = -1.0;     // damping start: when the trigger was seen
   std::atomic<double>     last_foreign_cmd_s_{-1.0e9};  // last leg/waist command that is not ours
   std::atomic<bool>       writer_muted_{false};
 
@@ -4567,7 +4584,9 @@ class X2Deploy {
   int                               recover_count_ = 0;
   bool                              assist_ = false;               // this stand-up is the leaky assist
   bool                              assist_was_upright_ = false;
-  double                            assist_err0_ = 1.0;
+  double                            assist_prog_ = 0.0;       // 0 = measured pose, 1 = stand pose
+  double                            assist_travel_s_ = 3.0;
+  double                            assist_last_s_ = 0.0;
   double                            assist_done_since_s_ = -1.0;
   bool                              recover_blocked_logged_ = false;
   double                            control_entry_s_     = -1.0;
@@ -4986,8 +5005,8 @@ int main(int argc, char** argv)
     }
   }
 
-  // A closed terminal (tmux kill-session) must end limp too, not leave the motors rigid.
-  if (cli.start_limp) std::signal(SIGHUP, [](int) { ::raise(SIGTERM); });
+  // A closed terminal (tmux kill-session) must end in damping mode too, not leave the motors rigid.
+  if (cli.start_damped) std::signal(SIGHUP, [](int) { ::raise(SIGTERM); });
 
   auto node = rclcpp::Node::make_shared("x2_deploy_onnx_ref");
   const std::string banner_dry  = cli.dry_run ? " [DRY-RUN]" : "";

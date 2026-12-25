@@ -245,7 +245,7 @@ waist_tilt_15:
       waist_roll_joint:            +0.2618  # +15 deg
 
 # ---------------------------------------------------------------------------
-# gantry_crouch -- ADDED 2026-12-24. Limp start on the strap gantry: strap low
+# gantry_crouch -- ADDED 2026-12-24. Damping start on the strap gantry: strap low
 # enough that the feet stand on the floor and the knees are bent, so the robot
 # rises out of a slight crouch. Between stand_settled and the captured
 # gantry_dangle; not itself a capture. FK-grounded pelvis height.
@@ -253,7 +253,7 @@ waist_tilt_15:
 gantry_crouch:
   description: |
     Slight crouch on the gantry, feet on the floor (stand_settled with 20 deg
-    more knee). For --start-limp with --strap-gantry.
+    more knee). For --start-damped with --strap-gantry.
   pelvis_z: 0.632
   band_length: -0.37
   offsets_rad:

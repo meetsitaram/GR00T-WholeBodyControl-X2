@@ -30,11 +30,11 @@ refuse() {  # why: log it, buzz, and end what THIS ritual started so the next on
   fi
   exit 1
 }
-# SONIC already runs and is limp (e-stop released, or it fell): the same gesture stands it up
+# SONIC already runs and is in damping mode (e-stop released, or it fell): the same gesture stands it up
 # again (as x2-perception). The deploy decides; its log line says whether it did.
 restart_running() {
   PL=/home/run/gear-sonic/log/deploy_pane.log
-  if ! grep -q "LIMP START: SONIC has the robot" $PL 2>/dev/null; then
+  if ! grep -q "DAMPING START: SONIC has the robot" $PL 2>/dev/null; then
     echo "$(date +%F_%T) x2_deploy: still starting -- gesture ignored" >> $LOG; rumble 1.0 120 3 150; return
   fi
   N=$(grep -c "RECOVER (attempt" $PL); L0=$(wc -l < $PL)
@@ -204,8 +204,8 @@ fi
 if [ $LAUNCHED = 1 ]; then
 ( PL=/home/run/gear-sonic/log/deploy_pane.log
   for _ in $(seq 1 240); do
-    if grep -q "LIMP START: SONIC has the robot" $PL 2>/dev/null; then
-      echo "$(date +%F_%T) LIVE: SONIC has the robot, limp" >> $LOG; rumble 1.0 400 2 250; wait; exit 0
+    if grep -q "DAMPING START: SONIC has the robot" $PL 2>/dev/null; then
+      echo "$(date +%F_%T) LIVE: SONIC has the robot, in damping mode" >> $LOG; rumble 1.0 400 2 250; wait; exit 0
     fi
     if grep -q "cmd exited with status=" $PL 2>/dev/null; then
       echo "$(date +%F_%T) DEPLOY REFUSED: exited before the handoff" >> $LOG; rumble 1.0 120 3 150; wait; exit 0

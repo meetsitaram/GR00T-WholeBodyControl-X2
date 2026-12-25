@@ -143,7 +143,7 @@ class ElasticBand:
 
 class StrapGantry:
     """Two straps from an overhead bar to the shoulders. Pull only: unlike
-    ``ElasticBand`` nothing holds the body level or in place, so a limp robot
+    ``ElasticBand`` nothing holds the body level or in place, so a damped robot
     sags, leans and swings as it does on the real gantry. ``length`` keeps the
     band's meaning (pelvis hangs at about 1.0 + length when upright)."""
 

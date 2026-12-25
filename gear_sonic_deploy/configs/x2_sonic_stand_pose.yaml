@@ -1,7 +1,7 @@
-# SONIC's own standing pose, for starts without MC (--start-limp / --no-mc).
+# SONIC's own standing pose, for starts without MC (--start-damped / --no-mc).
 # The assisted stand-up eases to this, so the policy takes over where the robot
 # already is. With MC's pose (x2_stand_default_pose.yaml) the elbows first bent to
-# -1.2 rad and then dropped back, which looked like stiffening and going limp again.
+# -1.2 rad and then dropped back, which looked like stiffening and then letting go again.
 #
 # Joint positions while the policy stands idle in the sim (2026-12-24), legs mirrored
 # left/right, waist and head centred. Gains are the ones of x2_stand_default_pose.yaml.

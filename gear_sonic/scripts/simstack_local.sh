@@ -469,8 +469,8 @@ for _ in $(seq 1 60); do
   if grep -qE "\[FATAL\]|-> SAFE_HOLD" "$S/logs/deploy.log" 2>/dev/null; then
     VERDICT=fatal; break
   fi
-  # --start-limp never logs the autostart line: it is up once it holds the robot limp
-  if grep -qE "Autostart elapsed|LIMP START: SONIC has the robot" "$S/logs/deploy.log" 2>/dev/null; then
+  # --start-damped never logs the autostart line: it is up once it holds the robot in damping mode
+  if grep -qE "Autostart elapsed|DAMPING START: SONIC has the robot" "$S/logs/deploy.log" 2>/dev/null; then
     VERDICT=control; break
   fi
   if ! kill -0 "$(pgrep -f 'deploy_x2.sh sim' | head -1)" 2>/dev/null \

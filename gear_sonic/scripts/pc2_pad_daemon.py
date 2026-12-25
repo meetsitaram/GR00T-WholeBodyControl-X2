@@ -128,6 +128,7 @@ def main() -> int:
     fired_at = 0.0
     launch = None       # the start command of the last confirm
     told_wait = False
+    let_go = told_let_go = False
     last_state = None
     tick = 1.0 / args.rate
 
@@ -200,13 +201,27 @@ def main() -> int:
                 print("[pc2-pad] window passed without the confirm button -> DISARMED", flush=True)
                 say("Too late. Start cancelled.")
             if now < armed_until:
-                if btns[btn_confirm]:
-                    print(f"[pc2-pad] *** CONFIRMED -> starting sonic daemons ***",
+                # Only a fresh press counts, after all four are let go: on 2026-12-25 the robot
+                # stood up while the operator still held them.
+                held = (btns[BTN_LB] or btns[BTN_RB] or axes[AXIS_LT] > -0.5 or axes[AXIS_RT] > -0.5)
+                if btns[btn_confirm] and not let_go:
+                    if not told_let_go:
+                        told_let_go = True
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] confirm button before the hold was "
+                              f"let go -> ignored (buttons {btns}, axes {axes})", flush=True)
+                        say("Let go first, then press Y.")
+                elif not let_go:
+                    let_go = not held
+                    if let_go:
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] hold let go, waiting for the confirm button",
+                              flush=True)
+                elif btns[btn_confirm]:
+                    print(f"[pc2-pad {time.strftime('%H:%M:%S')}] *** CONFIRMED -> starting sonic daemons *** "
+                          f"(buttons {btns}, axes {axes})",
                           flush=True)
-                    # Lockout while the start command runs (3 s at least, 30 s at
-                    # most: after an e-stop the same gesture starts SONIC again), then the ritual can fire again (needed for
-                    # failed-preflight retries); the ritual itself is the
-                    # safety, the cooldown just prevents double-launch.
+                    # Lockout while the start command runs (3 s at least, 30 s at most:
+                    # after an e-stop the same gesture starts SONIC again). The ritual
+                    # itself is the safety, this just prevents a double launch.
                     cooldown_until = now + 30.0
                     fired_at = now
                     armed_until = 0.0
@@ -234,10 +249,11 @@ def main() -> int:
                         rumble(0.6, 150)
                     if elapsed >= HOLD_S:
                         armed_until = now + WINDOW_S
+                        let_go = told_let_go = False
                         hold_start = None
                         say("Armed. Let go and press Y.")
-                        print(f"[pc2-pad] >>> ARMED for {WINDOW_S:.0f}s -- press "
-                              f"TOP face button (Y/Triangle) to START SONIC "
+                        print(f"[pc2-pad {time.strftime('%H:%M:%S')}] >>> ARMED for {WINDOW_S:.0f}s -- "
+                              f"let go, then press the TOP face button (Y/Triangle) to START SONIC "
                               f"(anything else disarms) <<<",
                               flush=True)
             else:

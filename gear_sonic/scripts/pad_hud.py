@@ -181,5 +181,5 @@ def sim_state_text(f: dict | None, stale_s: float) -> str:
     if flag("in_recover"):
         return "STANDING UP"
     if flag("tilt_trip"):
-        return "LIMP"
+        return "DAMPING MODE"
     return "SONIC IN CONTROL"

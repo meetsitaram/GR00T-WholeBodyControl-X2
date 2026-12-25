@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Sim-only: a gantry for limp starts and e-stops in the local sim stack.
+"""Sim-only: a gantry for damping starts and e-stops in the local sim stack.
 
 The robot hangs in a slight crouch, feet on the floor, from the first moment. When the deploy
-reports that it stands and balances, the strap goes slack; when it goes limp
+reports that it stands and balances, the strap goes slack; when it goes into damping mode
 again, the strap catches it where it is and brings it back to that height.
 Reads deploy.log and the bridge's robot_pose, drives the bridge's elastic band
 through its scene_reset hook. Start the sim with the band on:
 
   SIMSTACK_SIM_FLAGS="--sim-init-pose gantry-crouch --sim-band-length -0.37 \\
-      --sim-band-release-after-s -1 --deploy-extra-arg --start-limp" \\
+      --sim-band-release-after-s -1 --deploy-extra-arg --start-damped" \\
   SIM_BRIDGE_EXTRA="--strap-gantry"      # pull-only straps, not the rigid band
   python gear_sonic/scripts/simstack_gantry.py --log $SIMSTACK_DIR/logs/deploy.log
 """

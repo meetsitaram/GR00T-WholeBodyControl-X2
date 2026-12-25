@@ -571,8 +571,8 @@ REQUIRE_STAND_DEFAULT=true
 # Behaviour toggles
 NO_STOP_MC=false
 # --no-mc: never depend on MC. MC is only told to stop; SONIC waits for the joint
-# bus to go quiet, starts limp, stands the robot up itself (the RECOVER gate) and
-# ends limp. MC is never walked to a stand first and never restarted afterwards.
+# bus to go quiet, starts in damping mode, stands the robot up itself (the RECOVER gate) and
+# ends in damping mode. MC is never walked to a stand first and never restarted afterwards.
 NO_MC=false
 # OBSERVE-ONLY mode. Passes --no-publish to the deploy node, which then never
 # writes to the motor bus in ANY state. Setting this FORCES NO_STOP_MC=true:
@@ -1150,8 +1150,8 @@ docs/source/references/x2_zmq_protocol.md):
   --vla-debug-topic TOPIC     Topic prefix for x2_debug frames
                               (default: $VLA_DEBUG_TOPIC).
   --no-mc                     Never depend on MC (real robot): tell it to stop, take
-                              over when the joint bus is quiet, start LIMP, stand up
-                              when held upright and still, end limp. MC is not brought back.
+                              over when the joint bus is quiet, start in DAMPING MODE, stand up
+                              when held upright and still, end in damping mode. MC is not brought back.
   --arm-bypass MODE           {off, left, right, both}. Manipulation mode: the
                               selected arm(s) follow the ZMQ reference directly
                               (before the safety stack). Needs --vla.
@@ -1431,7 +1431,7 @@ while [[ $# -gt 0 ]]; do
         --mc-em-url)          MC_EM_URL="$2"; shift 2 ;;
         --no-stop-mc)         NO_STOP_MC=true; shift ;;
         --no-mc)              NO_MC=true; REQUIRE_STAND_DEFAULT=false; HOLD_FOR_MC_TIMEOUT_S=0
-                              DEPLOY_EXTRA_ARGS+=("--start-limp"); shift ;;
+                              DEPLOY_EXTRA_ARGS+=("--start-damped"); shift ;;
         # OBSERVE-ONLY. Forces NO_STOP_MC=true unconditionally -- this is an
         # interlock, not a default, so no flag ordering or combination can
         # produce "deploy muted AND MC stopped" (= nothing commanding the
@@ -2160,7 +2160,7 @@ if [[ "$MODE" != "sim" ]] || [[ "${VLA_MODE:-false}" == "true" ]]; then
         # snap on the common case (operator just runs ./deploy_x2.sh local).
         STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_stand_default_pose.yaml"
         # Without MC the robot stands up to SONIC's own pose, not MC's.
-        [[ " ${DEPLOY_EXTRA_ARGS[*]:-} " == *" --start-limp "* ]] \
+        [[ " ${DEPLOY_EXTRA_ARGS[*]:-} " == *" --start-damped "* ]] \
             && STAND_POSE_YAML="$SCRIPT_DIR/configs/x2_sonic_stand_pose.yaml"
     fi
     if [[ -f "$STAND_POSE_YAML" ]]; then
@@ -3959,7 +3959,7 @@ else
                   [[ -f "$START_TRIGGER_SENTINEL" ]] || break      # already taken over
               done ) &
             trap restart_mc_on_exit EXIT INT TERM     # MC_STOPPED_BY_US stays false: cleans up, never restarts MC
-            echo -e "$(ts) ${GREEN}[handoff]${NC} no-mc: MC told to stop; SONIC starts limp once the joint bus is quiet."
+            echo -e "$(ts) ${GREEN}[handoff]${NC} no-mc: MC told to stop; SONIC starts in damping mode once the joint bus is quiet."
         else
             if ! mc_em_post stop_app; then
                 echo -e "$(ts) ${RED}[handoff]${NC} POST $MC_EM_URL/json/stop_app failed."
@@ -4014,7 +4014,9 @@ else
         # itself). >= 2 means MC didn't actually stop and we're about
         # to dual-publish; surface that loudly (still proceed -- bailing
         # now would leave the robot half-committed).
-        if command -v ros2 &>/dev/null; then
+        # Not with --no-mc: MC is still on its way out here, and the deploy itself
+        # waits for a quiet bus and reports anyone who commands later.
+        if ! $NO_MC && command -v ros2 &>/dev/null; then
             (
                 ARM_CMD_PUBS=$(timeout 1 ros2 topic info /aima/hal/joint/arm/command 2>/dev/null \
                     | awk '/Publisher count:/ {print $NF}')

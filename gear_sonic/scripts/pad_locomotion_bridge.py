@@ -14,9 +14,9 @@ Controls (consistent with play_xbox_controller's conventions):
   triggers released = one zero-stick command (robot idles), sticks dead
   L1+R1+L2+R2      = e-stop chord (owned by play_xbox_controller; we also
                       emit a zero-cmd for good measure)
-  A+X + pump L2,R2  = e-stop: 3 pumps soft, 6 fast pumps limp; the same again
+  A+X + pump L2,R2  = e-stop: 3 pumps soft, 6 fast pumps damping mode; the same again
                       after 5 s clears it
-  D-pad left + L2x2 = one-hand e-stop, straight to limp (clear with A+X)
+  D-pad left + L2x2 = one-hand e-stop, straight to damping mode (clear with A+X)
 
 Wire: PUB-connect to the stack's planner_cmd SUB (default 127.0.0.1:5563),
 multipart [b"planner_cmd", json] -- same frames as quest3_manager_x2.py.
@@ -530,22 +530,22 @@ def main() -> int:
                   "magnitude": "default"})
             if _estop_damp_sent_t < 0.0:    # not while repeating the gesture to clear
                 buzz(1.0, 250)
-                say("Stopping. Keep pumping to go limp.", 10)
+                say("Stopping. Keep pumping for damping mode.", 10)
         elif _ph == 2 and _estop_damp_sent_t >= 0.0:
             _gap = time.monotonic() - _estop_damp_sent_t
             if _gap >= ESTOP_CLEAR_MIN_GAP_S:
                 # Second full gesture -> CLEAR. Nothing moves: the deploy
-                # stays limp in SAFE_HOLD until the operator starts SONIC
-                # again with the launch gesture (--start-limp).
+                # stays in damping mode in SAFE_HOLD until the operator starts SONIC
+                # again with the launch gesture (--start-damped).
                 _estop_damp_sent_t = -1.0
                 print("[pad-bridge] !!! E-STOP CLEARED by operator gesture: "
-                      "wire flag lowered -- robot stays limp until SONIC "
+                      "wire flag lowered -- robot stays in damping mode until SONIC "
                       "is started again (launch gesture)",
                       flush=True)
                 send({"intent": "estop", "phase": "clear",
                       "magnitude": "default"})
                 buzz(1.0, 150, count=2, gap_ms=150)     # cleared: two short strong
-                say("Emergency stop cleared. I stay limp. Start me again when you are ready.", 8)
+                say("Emergency stop cleared. Still in damping mode. Start me when ready.", 8)
             else:
                 print(f"[pad-bridge] E-STOP gesture repeated {_gap:.1f} s "
                       f"after the stop -- ignored (clear needs >= "
