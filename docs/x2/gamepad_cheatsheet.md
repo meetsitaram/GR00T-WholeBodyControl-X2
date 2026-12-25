@@ -39,8 +39,8 @@ Triangle=Y). A printable map is `gamepad_control_map.html` in this directory.
 - **This branch never uses MC** ([`NO_MC.md`](NO_MC.md)): SONIC starts limp, and ends limp.
 - **Clearing it (toggle):** release A+X, wait **at least 5 s**, then do the
   same full gesture again (chord + pumps through to the damp phase). The
-  bridge logs `E-STOP CLEARED`. Nothing moves: the robot stays limp until
-  someone holds it upright and still for 2 s, then the deploy stands it up
+  bridge logs `E-STOP CLEARED`. **If the robot is held upright it starts to
+  stand up at once** (about 5 s); if not, it stays limp until it is upright
   (F10 "Fall recovery"). A repeat inside 5 s, or trigger hammering without
   a fresh chord, is ignored and logged.
 
@@ -102,4 +102,4 @@ standing up, control engaged, clips, speed and crouch. Log: `log/voice.log`.
 `X2_VOICE=0` in the ritual's environment turns it off.
 
 The pad reports the outcome of a start too: **two long buzzes** = SONIC has
-the robot, limp (hold it upright and still for 2 s and it stands up), **three short buzzes** = refused (reason in `log/ritual_fired.log`).
+the robot (limp for a moment, then it eases to its stand pose: help it up), **three short buzzes** = refused (reason in `log/ritual_fired.log`).

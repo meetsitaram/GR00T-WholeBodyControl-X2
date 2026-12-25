@@ -64,7 +64,10 @@ if [[ "${1:-}" == "--stop" ]]; then
   pkill -f "deploy_x2.sh sim"        2>/dev/null && echo "    deploy_x2 stopped"  || true
   pkill -f "x2_mujoco_ros_bridge.py" 2>/dev/null && echo "    bridge stopped"     || true
   pkill -f "pc2_pico_token_servic[e]" 2>/dev/null && echo "    token service stopped" || true
-  pkill -f "sim_mirror_viewe[r]" 2>/dev/null && echo "    mirror viewer stopped" || true
+  # SIMSTACK_KEEP_VIEWER=1: leave the window open across a restart
+  if [[ "${SIMSTACK_KEEP_VIEWER:-0}" != "1" ]]; then
+    pkill -f "sim_mirror_viewe[r]" 2>/dev/null && echo "    mirror viewer stopped" || true
+  fi
   pkill -f "pad_locomotion_bridg[e]" 2>/dev/null && echo "    pad bridge stopped" || true
   # The deploy NODE runs inside docker_x2/x2sim and OUTLIVES its host-side
   # wrapper: killing deploy_x2.sh leaves ros2 + x2_deploy_onnx_ref running,
@@ -75,8 +78,9 @@ if [[ "${1:-}" == "--stop" ]]; then
   # container, then sweep the node.
   for c in $(docker ps -q --filter "name=x2sim" 2>/dev/null); do
     docker stop -t 5 "$c" >/dev/null 2>&1 && echo "    container $c stopped"
+    SWEPT=1
   done
-  sleep 2
+  [[ -z "${SWEPT:-}" ]] || sleep 2
   pkill -9 -f "x2_deploy_onnx_ref" 2>/dev/null && echo "    deploy node swept" || true
   exit 0
 fi
@@ -240,6 +244,14 @@ if [[ -f "$S/logs/joint_pos.csv" ]]; then
   mv "$S"/logs/flight_*.json "$S"/logs/flight_*.bin "$ARCH/" 2>/dev/null || true
   echo "      previous session archived -> $ARCH ($(du -sh "$ARCH" | cut -f1))"
 fi
+# wait_log FILE PATTERN SECONDS PID: until the line is there, the process dies, or time is up
+wait_log() {
+  local i; for ((i = 0; i < $3 * 5; i++)); do
+    grep -q "$2" "$1" 2>/dev/null && return 0
+    kill -0 "$4" 2>/dev/null || return 1
+    sleep 0.2
+  done; return 1
+}
 echo "[1/4] kplanner ..."
 # Whole-body release stability (branch stability, 2026-09-04): the sim
 # stack runs the kplanner shadow/hold/return state machine by default so
@@ -265,7 +277,7 @@ nohup "$PY" "$REPO/gear_sonic/scripts/pc2_kplanner_onnx.py" \
   --x2-debug-port "$DEPLOY_DEBUG_PORT" \
   > "$S/logs/kplanner.log" 2>&1 &
 echo "      pid $! (log: $S/logs/kplanner.log)"
-sleep 12
+wait_log "$S/logs/kplanner.log" "waiting for x2_debug" 20 $! || echo "      kplanner not ready yet (see its log)"
 
 echo "[2/4] pose watchdog ..."
 nohup "$PY" "$REPO/gear_sonic_deploy/scripts/x2_pose_watchdog.py" \
@@ -278,7 +290,7 @@ nohup "$PY" "$REPO/gear_sonic_deploy/scripts/x2_pose_watchdog.py" \
   --blend-rate-rad-s "${WATCHDOG_BLEND_RATE_RAD_S:-1.0}" \
   > "$S/logs/watchdog.log" 2>&1 &
 echo "      pid $! (log: $S/logs/watchdog.log)"
-sleep 5
+wait_log "$S/logs/watchdog.log" "starting (initial state" 5 $! || true
 
 echo "[3/4] pad bridge (sticks -> kplanner planner_cmd) ..."
 # The docker simstack runs on ISOLATED ports (cmd 5663, not the composite
@@ -305,7 +317,7 @@ if [[ -e /dev/input/js0 ]]; then
     --clip-port "$CLIP_PORT" \
     > "$S/logs/pad_bridge.log" 2>&1 &
   PAD_PID=$!
-  sleep 3
+  wait_log "$S/logs/pad_bridge.log" "PUB connect" 5 "$PAD_PID" || true
   if kill -0 "$PAD_PID" 2>/dev/null && grep -q "PUB connect" "$S/logs/pad_bridge.log"; then
     echo "      pid $PAD_PID: $(grep -o 'pad: [^;]*' "$S/logs/pad_bridge.log" | head -1)"
   else
@@ -457,7 +469,8 @@ for _ in $(seq 1 60); do
   if grep -qE "\[FATAL\]|-> SAFE_HOLD" "$S/logs/deploy.log" 2>/dev/null; then
     VERDICT=fatal; break
   fi
-  if grep -q "Autostart elapsed" "$S/logs/deploy.log" 2>/dev/null; then
+  # --start-limp never logs the autostart line: it is up once it holds the robot limp
+  if grep -qE "Autostart elapsed|LIMP START: SONIC has the robot" "$S/logs/deploy.log" 2>/dev/null; then
     VERDICT=control; break
   fi
   if ! kill -0 "$(pgrep -f 'deploy_x2.sh sim' | head -1)" 2>/dev/null \

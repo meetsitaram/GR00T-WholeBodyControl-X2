@@ -16,10 +16,11 @@
 
 1. Hang the robot on the gantry or hold it. Feet on the ground, knees may be bent.
 2. Hold L1+R1+L2+R2 for 3 s, release, press Y.
-3. Two long buzzes: SONIC has the robot and it is limp.
-4. Hold it upright and still for 2 s. It stiffens in place (1.5 s), then rises slowly to
-   the stand pose (4 s or more), then the policy takes over. **Hanging still on a gantry
-   counts as held upright and still, so it stands up by itself.** Let go once it stands.
+3. Two long buzzes: SONIC has the robot. It is limp for a moment, then **at once** starts
+   to ease to the stand pose, from any angle, getting stiffer over 3 to 4 s. Help it up.
+4. Once it is upright and settled, about 5 s after going limp, the policy takes over.
+   Let go then. If it is not standing within 20 s it goes limp again; hold it upright and
+   still for 2 s to try again.
 
 Three short buzzes: refused. If MC does not stop within 30 s, SONIC exits without
 sending a single command and MC keeps the robot.
@@ -27,7 +28,9 @@ sending a single command and MC keeps the robot.
 ## E-stop
 
 It works while limp, during the stand-up and while the policy runs. It needs the planner:
-until pose frames arrive, SONIC stays limp and does not stand up. Before SONIC has the
+until pose frames arrive, SONIC stays limp and does not stand up. **Clearing an e-stop
+while the robot is held upright makes it stand up at once** (about 5 s); if it is not
+upright it stays limp until it is. Before SONIC has the
 robot (the first seconds of the start), the pad e-stop does nothing.
 
 ## Why

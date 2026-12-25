@@ -54,7 +54,7 @@ DEPLOY = [
     (r"operator E-STOP on pose wire", "Limp. Hold me.", SAFETY),
     (r"\[mc-em\].*stop-app mc also failed|/json/stop_app failed", "Start refused. The robot controller did not stop.", WARN),
     (r"LIMP START REFUSED", "Start refused. The robot controller did not stop.", SAFETY),
-    (r"LIMP START: SONIC has the robot", "I am limp. Hold me upright and still, and I will stand up.", SAFETY),
+    (r"LIMP START: SONIC has the robot", "I am limp. Hold me, I am standing up.", SAFETY),
     (r"ANOTHER CONTROLLER is commanding", "Warning. Another controller is running.", SAFETY),
     (r"\[handoff\].*stopping MC", "Taking over now. Hold me.", WARN),
     (r"bus check WARNING", "Warning. The robot controller may still be running.", SAFETY),
